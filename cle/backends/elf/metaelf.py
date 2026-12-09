@@ -7,6 +7,7 @@ from enum import Enum
 
 import elftools
 import pyvex
+from elftools.common.exceptions import ELFError
 from elftools.elf.descriptions import describe_ei_osabi
 from elftools.elf.dynamic import DynamicSection
 from elftools.elf.enums import ENUM_DT_FLAGS
@@ -63,7 +64,11 @@ class MetaELF(Backend):
         tmp_reader = elftools.elf.elffile.ELFFile(self._binary_stream)
         self.os = describe_ei_osabi(tmp_reader.header.e_ident.EI_OSABI)
         self.elfflags = tmp_reader.header.e_flags
-        self.relro = _get_relro(tmp_reader)
+        try:
+            self.relro = _get_relro(tmp_reader)
+        except ELFError:
+            # broken ELF files in most cases
+            self.relro = Relro.NONE
         self._plt = {}
         self._ppc64_abiv1_initial_rtoc = None
 
