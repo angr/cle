@@ -179,6 +179,29 @@ def test_linux_x86_tls_note():
     assert ld.tls.threads[0].thread_pointer == 0xF7984700
 
 
+def test_linux_x86_without_tls_note():
+    # This kernel core has AT_RANDOM but no NT_386_TLS note, and its memory does not contain the
+    # pattern the TLS-region heuristic uses.
+    ld, core = load_core("i386", "elfcore_linux_i386_no_tls.core")
+
+    assert core.threads == [0]
+    assert ld.tls.threads[0].thread_pointer == 0
+
+
+def test_linux_x86_partial_tls_note():
+    _, core = load_core("i386", "elfcore_linux_i386.core")
+
+    explicit_thread = core._threads[0]
+    # Model a later thread whose NT_386_TLS note was absent while retaining the real core's note and memory layout.
+    missing_thread = {"registers": dict(explicit_thread["registers"])}
+    core._threads.append(missing_thread)
+    core._initialize_x86_tls()
+
+    selector = explicit_thread["registers"]["gs"] >> 3
+    assert explicit_thread["segments"][selector][0] == 0xF7984700
+    assert missing_thread["segments"][selector][0] == 0
+
+
 def test_prstatus_abi_mismatch():
     # a Linux x32 core: EM_X86_64 with ELFCLASS32. Its NT_PRSTATUS is 296 bytes, which is neither the
     # 144 of an i386 elf_prstatus nor the 332 of an amd64 one, so the thread is dropped whichever of
@@ -209,6 +232,8 @@ if __name__ == "__main__":
     test_netbsd_registers_i386()
     test_netbsd_registers_aarch64()
     test_linux_x86_tls_note()
+    test_linux_x86_without_tls_note()
+    test_linux_x86_partial_tls_note()
     test_prstatus_abi_mismatch()
 
 
