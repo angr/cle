@@ -35,7 +35,7 @@ def _pefile_hints(data: bytes) -> list[tuple[int, int]]:
 
 def _cle_hints(data: bytes) -> tuple[list[tuple[int, int]], bool]:
     obj = cle.Loader(io.BytesIO(data), auto_load_libs=False).main_object
-    hints = [(h.addr, h.size) for h in obj.function_hints if h.source == FunctionHintSource.EH_FRAME]
+    hints = [(h.addr, h.size) for h in obj.function_hints if h.source == FunctionHintSource.EXCEPTION_DIRECTORY]
     has_region = any(r.sort == MemRegionSort.EXCEPTION_DIRECTORY for r in obj.meta_regions)
     return hints, has_region
 
@@ -77,7 +77,7 @@ class TestPeExceptionDirectory(unittest.TestCase):
     def test_arm(self):
         # ARMNT
         obj = cle.Loader(ARMNT_BINARY, auto_load_libs=False).main_object
-        hints = [(h.addr, h.size) for h in obj.function_hints if h.source == FunctionHintSource.EH_FRAME]
+        hints = [(h.addr, h.size) for h in obj.function_hints if h.source == FunctionHintSource.EXCEPTION_DIRECTORY]
         assert len(hints) == 34
         assert all(addr & 1 for addr, _ in hints)  # Thumb code: the start addresses keep the low bit
         assert hints[0] == (0x401001, 28)  # .xdata
@@ -85,7 +85,7 @@ class TestPeExceptionDirectory(unittest.TestCase):
 
         # ARM64
         obj = cle.Loader(ARM64_BINARY, auto_load_libs=False).main_object
-        hints = [(h.addr, h.size) for h in obj.function_hints if h.source == FunctionHintSource.EH_FRAME]
+        hints = [(h.addr, h.size) for h in obj.function_hints if h.source == FunctionHintSource.EXCEPTION_DIRECTORY]
         assert obj.arch.name == "AARCH64"
         assert len(hints) == 21
         assert hints[2] == (0x1400014D4, 36)  # small_frame, packed
