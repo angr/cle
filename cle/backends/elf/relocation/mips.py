@@ -10,8 +10,6 @@ include/elf/mips.h in the binutils source code.
 
 from __future__ import annotations
 
-from ctypes import c_int16
-
 from archinfo import Endness
 
 from .generic import (
@@ -69,12 +67,27 @@ class R_MIPS_TLS_DTPREL32(GenericTLSDoffsetReloc):
     __slots__ = ()
 
 
+def _immediate_addr(reloc) -> int:
+    """Address of the 16-bit immediate of the instruction a relocation patches: the low half of the word."""
+    if reloc.arch.memory_endness == Endness.BE:
+        return reloc.dest_addr + 2
+    return reloc.dest_addr
+
+
 class R_MIPS_HI16(GenericAbsoluteReloc):
+    """
+    The high half of an address, as in ``lui $t0, %hi(sym)``.
+
+    The address is the symbol plus an addend, and the addend is split between two instructions: its high half
+    is this instruction's immediate, and its low half is the immediate of the matching R_MIPS_LO16. That is the
+    next R_MIPS_LO16 for the same symbol in the relocation table, and several R_MIPS_HI16 can share it.
+    """
 
     __slots__ = ("_matching_lo16",)
 
     def __init__(self, owner, symbol, relative_addr, addend=None):
         super().__init__(owner, symbol, relative_addr, addend)
+        # Wait in the owner for the next R_MIPS_LO16 with this symbol, which sets _matching_lo16 when created
         self._matching_lo16: R_MIPS_LO16 | None = None
         owner._unpaired_mips_hi16.setdefault(symbol, []).append(self)
 
@@ -85,30 +98,31 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
         if not self.resolved:
             return False
 
-        # Relocating R_MIPS_HI16 requires to know the value placed at the following R_MIPS_LO16 relocation
-        matching_lo16_reloc_target_bytes = self.find_matching_lo16_relocation()._original_immediate
+        immediate_addr = _immediate_addr(self)
+        high_addend = self.owner.memory.unpack_word(immediate_addr, size=2)
+        low_addend = self.find_matching_lo16_relocation()._original_immediate
+        address = self.value + (high_addend << 16) + low_addend
 
-        dest_addr = self.dest_addr
-        if self.arch.memory_endness == Endness.BE:
-            dest_addr += 2
-
-        target_value = (self.value + matching_lo16_reloc_target_bytes) - c_int16(
-            self.value + matching_lo16_reloc_target_bytes
-        ).value
-        target_value = (target_value >> 16) + self.owner.memory.unpack_word(dest_addr, size=2)
-
-        self.owner.memory.pack_word(dest_addr, target_value, size=2)
+        # The R_MIPS_LO16 instruction sign-extends the low half, which subtracts 0x10000 when the low half is
+        # 0x8000 or more. Adding 0x8000 before shifting rounds the high half up by one to make up for that.
+        high_half = (address + 0x8000) >> 16
+        self.owner.memory.pack_word(immediate_addr, high_half, size=2)  # pack_word keeps the low 16 bits
         return True
 
 
 class R_MIPS_LO16(GenericAbsoluteReloc):
+    """The low half of an address, as in ``lw $t1, %lo(sym)($t0)``. See R_MIPS_HI16."""
+
     __slots__ = ("_original_immediate",)
 
     def __init__(self, owner, symbol, relative_addr, addend=None):
         super().__init__(owner, symbol, relative_addr, addend)
-        immediate_addr = self.dest_addr + 2 if self.arch.memory_endness == Endness.BE else self.dest_addr
-        # Kept for R_MIPS_HI16, which needs it even after this relocation has overwritten it
-        self._original_immediate = c_int16(owner.memory.unpack_word(immediate_addr, size=2)).value
+        # The low half of the addend, which the matching R_MIPS_HI16 relocations need. Saved now, before
+        # relocate() overwrites it, so that the relocations can be applied in any order.
+        self._original_immediate = owner.memory.unpack_word(_immediate_addr(self), size=2, signed=True)
+
+        # Relocations are created in table order, so this is the next R_MIPS_LO16 after every R_MIPS_HI16 that
+        # is still waiting for this symbol: it is their match
         for hi16 in owner._unpaired_mips_hi16.pop(symbol, ()):
             hi16._matching_lo16 = self
 
@@ -116,13 +130,10 @@ class R_MIPS_LO16(GenericAbsoluteReloc):
         if not self.resolved:
             return False
 
-        dest_addr = self.dest_addr
-        if self.arch.memory_endness == Endness.BE:
-            dest_addr += 2
-
-        target_value = (self.value + self.owner.memory.unpack_word(dest_addr, size=2)) & 0xFFFF
-
-        self.owner.memory.pack_word(dest_addr, target_value, size=2)
+        immediate_addr = _immediate_addr(self)
+        low_addend = self.owner.memory.unpack_word(immediate_addr, size=2)
+        address = self.value + low_addend
+        self.owner.memory.pack_word(immediate_addr, address, size=2)  # pack_word keeps the low 16 bits
         return True
 
 

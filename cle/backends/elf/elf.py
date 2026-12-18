@@ -170,6 +170,7 @@ class ELF(MetaELF):
         self.jmprel = OrderedDict()
         self.rela_type = None
         self.__parsed_reloc_tables = set()
+        # MIPS R_MIPS_HI16 relocations not yet paired with an R_MIPS_LO16, by symbol (see relocation/mips.py)
         self._unpaired_mips_hi16 = {}
 
         # DWARF data
