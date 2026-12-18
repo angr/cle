@@ -10,9 +10,9 @@ include/elf/mips.h in the binutils source code.
 
 from __future__ import annotations
 
-from ctypes import c_int16
-
 from archinfo import Endness
+
+from cle.errors import CLEInvalidBinaryError
 
 from .generic import (
     GenericAbsoluteAddendReloc,
@@ -69,57 +69,48 @@ class R_MIPS_TLS_DTPREL32(GenericTLSDoffsetReloc):
     __slots__ = ()
 
 
+def _immediate_addr(reloc):
+    # The 16-bit immediate is the low half of the instruction word
+    return reloc.dest_addr + 2 if reloc.arch.memory_endness == Endness.BE else reloc.dest_addr
+
+
+def _add_to_immediate(reloc, value):
+    addr = _immediate_addr(reloc)
+    reloc.owner.memory.pack_word(addr, reloc.owner.memory.unpack_word(addr, size=2) + value, size=2)
+
+
 class R_MIPS_HI16(GenericAbsoluteReloc):
+    __slots__ = ("matching_lo16",)
 
-    __slots__ = ()
-
-    def find_matching_lo16_relocation(self):
-        current_hi16_index = self.owner.relocs.index(self)
-        return next(
-            reloc
-            for reloc in self.owner.relocs[current_hi16_index:]
-            if (self.symbol == reloc.symbol and type(reloc) is R_MIPS_LO16)
-        )
+    def __init__(self, owner, symbol, relative_addr, addend=None):
+        super().__init__(owner, symbol, relative_addr, addend)
+        self.matching_lo16: R_MIPS_LO16 | None = None  # set by the next R_MIPS_LO16 of the same symbol
+        owner._unpaired_mips_hi16.setdefault(symbol, []).append(self)
 
     def relocate(self):
         if not self.resolved:
             return False
-
-        # Relocating R_MIPS_HI16 requires to know the value placed at the following R_MIPS_LO16 relocation
-        matching_lo16_reloc_dest_addr = self.find_matching_lo16_relocation().dest_addr
-
-        dest_addr = self.dest_addr
-        if self.arch.memory_endness == Endness.BE:
-            dest_addr += 2
-            matching_lo16_reloc_dest_addr += 2
-
-        matching_lo16_reloc_target_bytes = c_int16(
-            self.owner.memory.unpack_word(matching_lo16_reloc_dest_addr, size=2)
-        ).value
-
-        target_value = (self.value + matching_lo16_reloc_target_bytes) - c_int16(
-            self.value + matching_lo16_reloc_target_bytes
-        ).value
-        target_value = (target_value >> 16) + self.owner.memory.unpack_word(dest_addr, size=2)
-
-        self.owner.memory.pack_word(dest_addr, target_value, size=2)
+        if self.matching_lo16 is None:
+            raise CLEInvalidBinaryError(f"R_MIPS_HI16 at {self.rebased_addr:#x} has no matching R_MIPS_LO16")
+        # %hi(x) is (x + 0x8000) >> 16, rounded up because the R_MIPS_LO16 instruction sign-extends %lo(x)
+        _add_to_immediate(self, (self.value + self.matching_lo16._low_addend + 0x8000) >> 16)
         return True
 
 
 class R_MIPS_LO16(GenericAbsoluteReloc):
-    __slots__ = ()
+    __slots__ = ("_low_addend",)
+
+    def __init__(self, owner, symbol, relative_addr, addend=None):
+        super().__init__(owner, symbol, relative_addr, addend)
+        # Saved before relocate() overwrites it, so that the relocations can be applied in any order
+        self._low_addend = owner.memory.unpack_word(_immediate_addr(self), size=2, signed=True)
+        for hi16 in owner._unpaired_mips_hi16.pop(symbol, ()):
+            hi16.matching_lo16 = self
 
     def relocate(self):
         if not self.resolved:
             return False
-
-        dest_addr = self.dest_addr
-        if self.arch.memory_endness == Endness.BE:
-            dest_addr += 2
-
-        target_value = (self.value + self.owner.memory.unpack_word(dest_addr, size=2)) & 0xFFFF
-
-        self.owner.memory.pack_word(dest_addr, target_value, size=2)
+        _add_to_immediate(self, self.value)
         return True
 
 
