@@ -67,28 +67,22 @@ class R_MIPS_TLS_DTPREL32(GenericTLSDoffsetReloc):
     __slots__ = ()
 
 
-def _immediate_addr(reloc) -> int:
-    """Address of the 16-bit immediate of the instruction a relocation patches: the low half of the word."""
-    if reloc.arch.memory_endness == Endness.BE:
-        return reloc.dest_addr + 2
-    return reloc.dest_addr
+def _immediate_addr(reloc):
+    # The 16-bit immediate is the low half of the instruction word
+    return reloc.dest_addr + 2 if reloc.arch.memory_endness == Endness.BE else reloc.dest_addr
+
+
+def _add_to_immediate(reloc, value):
+    addr = _immediate_addr(reloc)
+    reloc.owner.memory.pack_word(addr, reloc.owner.memory.unpack_word(addr, size=2) + value, size=2)
 
 
 class R_MIPS_HI16(GenericAbsoluteReloc):
-    """
-    The high half of an address, as in ``lui $t0, %hi(sym)``.
-
-    The address is the symbol plus an addend, and the addend is split between two instructions: its high half
-    is this instruction's immediate, and its low half is the immediate of the matching R_MIPS_LO16. That is the
-    next R_MIPS_LO16 for the same symbol in the relocation table, and several R_MIPS_HI16 can share it.
-    """
-
     __slots__ = ("_matching_lo16",)
 
     def __init__(self, owner, symbol, relative_addr, addend=None):
         super().__init__(owner, symbol, relative_addr, addend)
-        # Wait in the owner for the next R_MIPS_LO16 with this symbol, which sets _matching_lo16 when created
-        self._matching_lo16: R_MIPS_LO16 | None = None
+        self._matching_lo16: R_MIPS_LO16 | None = None  # set by the next R_MIPS_LO16 of the same symbol
         owner._unpaired_mips_hi16.setdefault(symbol, []).append(self)
 
     def find_matching_lo16_relocation(self):
@@ -97,43 +91,25 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
     def relocate(self):
         if not self.resolved:
             return False
-
-        immediate_addr = _immediate_addr(self)
-        high_addend = self.owner.memory.unpack_word(immediate_addr, size=2)
-        low_addend = self.find_matching_lo16_relocation()._original_immediate
-        address = self.value + (high_addend << 16) + low_addend
-
-        # The R_MIPS_LO16 instruction sign-extends the low half, which subtracts 0x10000 when the low half is
-        # 0x8000 or more. Adding 0x8000 before shifting rounds the high half up by one to make up for that.
-        high_half = (address + 0x8000) >> 16
-        self.owner.memory.pack_word(immediate_addr, high_half, size=2)  # pack_word keeps the low 16 bits
+        # %hi(x) is (x + 0x8000) >> 16, rounded up because the R_MIPS_LO16 instruction sign-extends %lo(x)
+        _add_to_immediate(self, (self.value + self._matching_lo16._low_addend + 0x8000) >> 16)
         return True
 
 
 class R_MIPS_LO16(GenericAbsoluteReloc):
-    """The low half of an address, as in ``lw $t1, %lo(sym)($t0)``. See R_MIPS_HI16."""
-
-    __slots__ = ("_original_immediate",)
+    __slots__ = ("_low_addend",)
 
     def __init__(self, owner, symbol, relative_addr, addend=None):
         super().__init__(owner, symbol, relative_addr, addend)
-        # The low half of the addend, which the matching R_MIPS_HI16 relocations need. Saved now, before
-        # relocate() overwrites it, so that the relocations can be applied in any order.
-        self._original_immediate = owner.memory.unpack_word(_immediate_addr(self), size=2, signed=True)
-
-        # Relocations are created in table order, so this is the next R_MIPS_LO16 after every R_MIPS_HI16 that
-        # is still waiting for this symbol: it is their match
+        # Saved before relocate() overwrites it, so that the relocations can be applied in any order
+        self._low_addend = owner.memory.unpack_word(_immediate_addr(self), size=2, signed=True)
         for hi16 in owner._unpaired_mips_hi16.pop(symbol, ()):
             hi16._matching_lo16 = self
 
     def relocate(self):
         if not self.resolved:
             return False
-
-        immediate_addr = _immediate_addr(self)
-        low_addend = self.owner.memory.unpack_word(immediate_addr, size=2)
-        address = self.value + low_addend
-        self.owner.memory.pack_word(immediate_addr, address, size=2)  # pack_word keeps the low 16 bits
+        _add_to_immediate(self, self.value)
         return True
 
 
