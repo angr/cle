@@ -78,21 +78,18 @@ def _add_to_immediate(reloc, value):
 
 
 class R_MIPS_HI16(GenericAbsoluteReloc):
-    __slots__ = ("_matching_lo16",)
+    __slots__ = ("matching_lo16",)
 
     def __init__(self, owner, symbol, relative_addr, addend=None):
         super().__init__(owner, symbol, relative_addr, addend)
-        self._matching_lo16: R_MIPS_LO16 | None = None  # set by the next R_MIPS_LO16 of the same symbol
+        self.matching_lo16: R_MIPS_LO16 | None = None  # set by the next R_MIPS_LO16 of the same symbol
         owner._unpaired_mips_hi16.setdefault(symbol, []).append(self)
-
-    def find_matching_lo16_relocation(self):
-        return self._matching_lo16
 
     def relocate(self):
         if not self.resolved:
             return False
         # %hi(x) is (x + 0x8000) >> 16, rounded up because the R_MIPS_LO16 instruction sign-extends %lo(x)
-        _add_to_immediate(self, (self.value + self._matching_lo16._low_addend + 0x8000) >> 16)
+        _add_to_immediate(self, (self.value + self.matching_lo16._low_addend + 0x8000) >> 16)
         return True
 
 
@@ -104,7 +101,7 @@ class R_MIPS_LO16(GenericAbsoluteReloc):
         # Saved before relocate() overwrites it, so that the relocations can be applied in any order
         self._low_addend = owner.memory.unpack_word(_immediate_addr(self), size=2, signed=True)
         for hi16 in owner._unpaired_mips_hi16.pop(symbol, ()):
-            hi16._matching_lo16 = self
+            hi16.matching_lo16 = self
 
     def relocate(self):
         if not self.resolved:

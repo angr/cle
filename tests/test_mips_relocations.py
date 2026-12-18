@@ -72,7 +72,7 @@ class TestMipsHiLo16(unittest.TestCase):
     def test_hi16_pairs_with_next_lo16_of_its_symbol(self):
         ld = self._load(perform_relocations=False)
         hi16_to_lo16 = {
-            reloc.rebased_addr: reloc.find_matching_lo16_relocation().rebased_addr
+            reloc.rebased_addr: reloc.matching_lo16.rebased_addr
             for reloc in ld.main_object.relocs
             if isinstance(reloc, R_MIPS_HI16)
         }
