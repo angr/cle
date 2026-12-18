@@ -170,6 +170,7 @@ class ELF(MetaELF):
         self.jmprel = OrderedDict()
         self.rela_type = None
         self.__parsed_reloc_tables = set()
+        self._unpaired_mips_hi16 = {}
 
         # DWARF data
         self.has_dwarf_info = bool(self._reader.has_dwarf_info())

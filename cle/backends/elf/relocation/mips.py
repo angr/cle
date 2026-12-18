@@ -69,16 +69,6 @@ class R_MIPS_TLS_DTPREL32(GenericTLSDoffsetReloc):
     __slots__ = ()
 
 
-def _pair_hi16_relocations(relocs):
-    """Pair each R_MIPS_HI16 with the first R_MIPS_LO16 after it for the same symbol, in one backwards pass."""
-    next_lo16 = {}
-    for reloc in reversed(relocs):
-        if type(reloc) is R_MIPS_LO16:
-            next_lo16[reloc.symbol] = reloc
-        elif type(reloc) is R_MIPS_HI16:
-            reloc._matching_lo16 = next_lo16.get(reloc.symbol)
-
-
 class R_MIPS_HI16(GenericAbsoluteReloc):
 
     __slots__ = ("_matching_lo16",)
@@ -86,10 +76,9 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
     def __init__(self, owner, symbol, relative_addr, addend=None):
         super().__init__(owner, symbol, relative_addr, addend)
         self._matching_lo16: R_MIPS_LO16 | None = None
+        owner._unpaired_mips_hi16.setdefault(symbol, []).append(self)
 
     def find_matching_lo16_relocation(self):
-        if self._matching_lo16 is None:
-            _pair_hi16_relocations(self.owner.relocs)
         return self._matching_lo16
 
     def relocate(self):
@@ -119,6 +108,11 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
 
 class R_MIPS_LO16(GenericAbsoluteReloc):
     __slots__ = ()
+
+    def __init__(self, owner, symbol, relative_addr, addend=None):
+        super().__init__(owner, symbol, relative_addr, addend)
+        for hi16 in owner._unpaired_mips_hi16.pop(symbol, ()):
+            hi16._matching_lo16 = self
 
     def relocate(self):
         if not self.resolved:
