@@ -69,17 +69,31 @@ class R_MIPS_TLS_DTPREL32(GenericTLSDoffsetReloc):
     __slots__ = ()
 
 
+def _pair_hi16_relocations(relocs):
+    """
+    Find the matching R_MIPS_LO16 relocation of every R_MIPS_HI16 relocation in ``relocs`` in a single pass.
+
+    A R_MIPS_HI16 relocation matches the first R_MIPS_LO16 relocation after it in the relocation table that refers to
+    the same symbol, which is the rule GNU ld follows. Walking the table backwards while remembering the last
+    R_MIPS_LO16 relocation seen for each symbol finds every match in O(n) time.
+    """
+    next_lo16 = {}
+    for reloc in reversed(relocs):
+        reloc_type = type(reloc)
+        if reloc_type is R_MIPS_LO16:
+            next_lo16[reloc.symbol] = reloc
+        elif reloc_type is R_MIPS_HI16:
+            reloc._matching_lo16 = next_lo16.get(reloc.symbol)
+
+
 class R_MIPS_HI16(GenericAbsoluteReloc):
 
-    __slots__ = ()
+    __slots__ = ("_matching_lo16",)
 
     def find_matching_lo16_relocation(self):
-        current_hi16_index = self.owner.relocs.index(self)
-        return next(
-            reloc
-            for reloc in self.owner.relocs[current_hi16_index:]
-            if (self.symbol == reloc.symbol and type(reloc) is R_MIPS_LO16)
-        )
+        if not hasattr(self, "_matching_lo16"):
+            _pair_hi16_relocations(self.owner.relocs)
+        return getattr(self, "_matching_lo16", None)
 
     def relocate(self):
         if not self.resolved:
