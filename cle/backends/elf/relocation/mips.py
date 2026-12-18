@@ -90,10 +90,14 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
 
     __slots__ = ("_matching_lo16",)
 
+    def __init__(self, owner, symbol, relative_addr, addend=None):
+        super().__init__(owner, symbol, relative_addr, addend)
+        self._matching_lo16: R_MIPS_LO16 | None = None
+
     def find_matching_lo16_relocation(self):
-        if not hasattr(self, "_matching_lo16"):
+        if self._matching_lo16 is None:
             _pair_hi16_relocations(self.owner.relocs)
-        return getattr(self, "_matching_lo16", None)
+        return self._matching_lo16
 
     def relocate(self):
         if not self.resolved:
