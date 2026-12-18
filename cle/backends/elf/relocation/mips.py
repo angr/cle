@@ -88,6 +88,7 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
     def relocate(self):
         if not self.resolved:
             return False
+        assert self.matching_lo16 is not None
         # %hi(x) is (x + 0x8000) >> 16, rounded up because the R_MIPS_LO16 instruction sign-extends %lo(x)
         _add_to_immediate(self, (self.value + self.matching_lo16._low_addend + 0x8000) >> 16)
         return True
