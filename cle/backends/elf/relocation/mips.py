@@ -86,16 +86,11 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
             return False
 
         # Relocating R_MIPS_HI16 requires to know the value placed at the following R_MIPS_LO16 relocation
-        matching_lo16_reloc_dest_addr = self.find_matching_lo16_relocation().dest_addr
+        matching_lo16_reloc_target_bytes = self.find_matching_lo16_relocation()._original_immediate
 
         dest_addr = self.dest_addr
         if self.arch.memory_endness == Endness.BE:
             dest_addr += 2
-            matching_lo16_reloc_dest_addr += 2
-
-        matching_lo16_reloc_target_bytes = c_int16(
-            self.owner.memory.unpack_word(matching_lo16_reloc_dest_addr, size=2)
-        ).value
 
         target_value = (self.value + matching_lo16_reloc_target_bytes) - c_int16(
             self.value + matching_lo16_reloc_target_bytes
@@ -107,10 +102,13 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
 
 
 class R_MIPS_LO16(GenericAbsoluteReloc):
-    __slots__ = ()
+    __slots__ = ("_original_immediate",)
 
     def __init__(self, owner, symbol, relative_addr, addend=None):
         super().__init__(owner, symbol, relative_addr, addend)
+        immediate_addr = self.dest_addr + 2 if self.arch.memory_endness == Endness.BE else self.dest_addr
+        # Kept for R_MIPS_HI16, which needs it even after this relocation has overwritten it
+        self._original_immediate = c_int16(owner.memory.unpack_word(immediate_addr, size=2)).value
         for hi16 in owner._unpaired_mips_hi16.pop(symbol, ()):
             hi16._matching_lo16 = self
 
