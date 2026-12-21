@@ -1540,6 +1540,7 @@ class ELF(MetaELF):
 
         for sec_readelf in self._reader.iter_sections():
             remap_offset = 0
+            loaded = True
             if self.is_relocatable and sec_readelf.header["sh_flags"] & 2:  # alloc flag
                 # Relocatable objects' section addresses are meaningless (they are meant to be relocated anyway)
                 # We thus have to map them manually to valid virtual addresses to emulate a linker's behaviour.
@@ -1551,8 +1552,11 @@ class ELF(MetaELF):
 
                 if sec_readelf.header["sh_type"] not in _NON_ALLOCATED_SECTION_NAMES:
                     new_addr += sec_readelf.header["sh_size"]
+                else:
+                    # this section does not occupy any memory space
+                    loaded = False
 
-            section = ELFSection(sec_readelf, remap_offset=remap_offset)
+            section = ELFSection(sec_readelf, remap_offset=remap_offset, loaded=loaded)
             sec_list.append((sec_readelf, section))
 
             # Register sections first, process later - this is required by relocatable objects
