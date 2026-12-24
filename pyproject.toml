@@ -19,6 +19,7 @@ requires-python = ">=3.12"
 dependencies = [
     "archinfo==10.0.11.dev0",
     "arpy>=1.1.1,<=2.4.0",
+    "backports.zstd~=1.0; python_version < '3.14' and sys_platform != 'emscripten'",
     "cart",
     "minidump>=0.0.10",
     "pefile==2024.8.26",
