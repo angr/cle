@@ -12,6 +12,7 @@ except ImportError:
     pypcode = None
 
 import cle
+from cle.backends.elf.elf import ELF
 
 test_location = str(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../binaries/tests"))
 
@@ -28,6 +29,27 @@ class TestArchPcodeDetect(unittest.TestCase):
         arch = ld.main_object.arch
         assert isinstance(arch, archinfo.ArchPcode)
         assert arch.name == "68000:BE:32:default"
+
+    def test_elf_hppa(self):
+        binpath = os.path.join(test_location, "hppa/test-instr_hppa")
+        ld = cle.Loader(binpath, auto_load_libs=False)
+        arch = ld.main_object.arch
+        self.assertIsInstance(arch, archinfo.ArchPcode)
+        self.assertEqual(arch.name, "pa-risc:BE:32:default")
+
+    def test_opinion_secondary_forms(self):
+        matches = ELF._pcode_secondary_matches
+        self.assertTrue(matches("528", 0x210))
+        self.assertFalse(matches("528", 0x214))
+        self.assertTrue(matches("0x2d", 0x2D))
+        self.assertFalse(matches("0x2d", 0))
+        self.assertTrue(matches("0b .... .... .... .... .... .... .... .011", 0x43))
+        self.assertFalse(matches("0b .... .... .... .... .... .... .... .011", 0x42))
+        self.assertTrue(matches("0b ....", 0xFF))
+        self.assertFalse(matches("0b", 0))
+        self.assertFalse(matches("0b   ", 0))
+        self.assertFalse(matches("golang", 0))
+        self.assertFalse(matches("0b .... malformed", 0))
 
 
 if __name__ == "__main__":
