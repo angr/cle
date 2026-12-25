@@ -1297,24 +1297,43 @@ class PE(Backend):
 
         A section whose raw data is empty keeps its flags: nothing was loaded into it to run.
 
-        An image whose ``AddressOfEntryPoint`` is zero enters nowhere, so it says nothing about
-        where its code is either. That is ordinarily a resource-only DLL, whose entry resolves to
-        the image base and lands in no section at all; the test is explicit because a section
-        table that declares a section at RVA 0 would otherwise make it land in one.
+        An image whose ``AddressOfEntryPoint`` is zero has no entry, and a DLL like that is entered
+        only through its exports, so the exports reported as functions take the entry's place. An
+        export table cannot tell code from data, though, and an export in a section not marked
+        executable is ordinarily data, so the exports count only when the section table marks
+        nothing executable at all. A resource-only DLL exports nothing and a forwarded export has
+        no address in the image, so neither is touched. The test on ``AddressOfEntryPoint`` is
+        explicit because a zero entry resolves to the image base, which a section table that
+        declares a section at RVA 0 would place inside it.
         """
-        if self.os != "windows" or self.arch.bits != 32:
+        if self.os != "windows" or self.arch.bits != 32 or self.supports_nx:
             return
-        if self.supports_nx or self._pe.OPTIONAL_HEADER.AddressOfEntryPoint == 0:
+        if self._pe.OPTIONAL_HEADER.AddressOfEntryPoint != 0:
+            entries = [self._entry]
+        elif any(section.is_executable for section in self.sections):
             return
-        entry_section = self.find_section_containing(self._entry)
-        if entry_section is None or entry_section.is_executable:
+        else:
+            entries = [
+                symbol.rebased_addr
+                for symbol in self._ordinal_exports.values()
+                if symbol.is_function and not symbol.is_forward
+            ]
+        entered = next(
+            (
+                addr
+                for addr in entries
+                if (section := self.find_section_containing(addr)) is not None and not section.is_executable
+            ),
+            None,
+        )
+        if entered is None:
             return
 
         log.warning(
             "%s enters at %#x, in a section it does not mark executable. Reporting the sections "
             "that hold content as executable, which is how the image runs without DEP.",
             self.binary_basename,
-            self._entry,
+            entered,
         )
         for section in self.sections:
             if isinstance(section, PESection) and not section.only_contains_uninitialized_data:
