@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import heapq
 import logging
 import os
 import pathlib
@@ -20,7 +21,7 @@ from elftools.dwarf.dwarfinfo import DWARFInfo
 from elftools.dwarf.ranges import BaseAddressEntry, RangeEntry
 from elftools.elf import dynamic, elffile, enums, sections
 from elftools.elf.relocation import RelocationSection, RelrRelocationSection
-from sortedcontainers import SortedDict
+from sortedcontainers import SortedDict, SortedKeyList
 
 from cle.address_translator import AT
 from cle.backends.backend import ExceptionHandling, FunctionHint, FunctionHintSource, register_backend
@@ -40,6 +41,7 @@ from .relocation import get_relocation
 from .relocation.generic import GenericRelativeReloc, MipsGlobalReloc, MipsLocalReloc
 from .subprogram import LexicalBlock, Subprogram
 from .symbol import ELFSymbol, Symbol, SymbolType
+from .symbol_type import ELFSymbolType
 from .variable import Variable
 from .variable_type import VariableType
 
@@ -157,12 +159,14 @@ class ELF(MetaELF):
         self._nullsymbol = Symbol(self, "", 0, 0, SymbolType.TYPE_NONE)
         self._nullsymbol.is_static = True
         self._symbol_cache = {}
+        self._metadata_symbols: list[ELFSymbol] = []
         self._symbols_by_name = {}
         self._desperate_for_symbols = False
         self.imports = {}
         self.resolved_imports = []
         self.hashtable = None
         self._versions = {0: "*local*", 1: "*global*"}
+        self._version_definitions: set[str] = set()
         self._vertable = None
 
         # relocations
@@ -210,9 +214,9 @@ class ELF(MetaELF):
         if not discard_section_headers:
             self.__register_sections()
 
-        if not self.symbols:
+        if not self.symbols and not self._metadata_symbols:
             self._desperate_for_symbols = True
-            self.symbols.update(self._symbol_cache.values())
+            self._register_symbols(self._symbol_cache.values())
 
         if self.has_dwarf_info and self.loader._load_debug_info:
             # load DWARF information
@@ -485,6 +489,18 @@ class ELF(MetaELF):
         delta = new_base - self.linked_base
         super().rebase(new_base)
 
+        if delta:
+            # An absolute value stays fixed, so its key in the RVA-sorted symbol list moves.
+            # The same symbol can occur in both .dynsym and .symtab. Adjust it only once.
+            reindex = False
+            for symbol in self._symbol_cache.values():
+                if symbol.is_absolute:
+                    symbol.relative_addr -= delta
+                    if not self._is_metadata_symbol(symbol):
+                        reindex = True
+            if reindex:
+                self.symbols = SortedKeyList(self.symbols, key=self._get_symbol_relative_addr)
+
         self.addr_to_line = SortedDict((addr + delta, value) for addr, value in self.addr_to_line.items())
         self.functions_debug_info = {addr + delta: value for addr, value in self.functions_debug_info.items()}
         for f in self.functions_debug_info.values():
@@ -503,13 +519,36 @@ class ELF(MetaELF):
         entry = re_sym.entry
         return (entry.st_name, entry.st_value, entry.st_size, entry.st_info.bind, entry.st_info.type, entry.st_shndx)
 
+    def _is_metadata_symbol(self, symbol: ELFSymbol) -> bool:
+        # Source files and GNU version definitions name metadata, not locations at address zero.
+        return symbol.subtype is ELFSymbolType.STT_FILE or (
+            symbol.is_absolute
+            and symbol.subtype is ELFSymbolType.STT_OBJECT
+            and symbol.size == 0
+            and symbol.rebased_addr == 0
+            and symbol.name in self._version_definitions
+        )
+
+    def _register_symbols(self, symbols):
+        indexed = []
+        for symbol in symbols:
+            if self._is_metadata_symbol(symbol):
+                self._metadata_symbols.append(symbol)
+            else:
+                indexed.append(symbol)
+        self.symbols.update(indexed)
+
+    def iter_symbols(self):
+        key = self._get_symbol_relative_addr
+        return heapq.merge(self.symbols, sorted(self._metadata_symbols, key=key), key=key)
+
     def _cache_symbol_name(self, symbol):
         name = symbol.name
         if name:
             if self._desperate_for_symbols:
                 idx = self.symbols.bisect_key_left(symbol.relative_addr)
                 if idx >= len(self.symbols) or self.symbols[idx].name != name:
-                    self.symbols.add(symbol)
+                    self._register_symbols([symbol])
 
             if name in self._symbols_by_name:
                 old_symbol = self._symbols_by_name[name]
@@ -1235,6 +1274,7 @@ class ELF(MetaELF):
                 for ver, aux in readelf_verdef.iter_versions():
                     for vaux in aux:
                         self._versions[ver.entry.vd_ndx] = vaux.name
+                        self._version_definitions.add(vaux.name)
                         break  # not a typo - only the first aux entry has anything important (?)
 
             if "DT_VERSYM" in self._dynamic:
@@ -1627,7 +1667,7 @@ class ELF(MetaELF):
             self.compiler = compiler, version
 
     def __register_section_symbols(self, sec_re):
-        self.symbols.update(self.get_symbol(sym_re) for sym_re in sec_re.iter_symbols())
+        self._register_symbols(self.get_symbol(sym_re) for sym_re in sec_re.iter_symbols())
 
     def __relocate_mips(self, symtab):
         if "DT_MIPS_BASE_ADDRESS" not in self._dynamic:

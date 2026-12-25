@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+from collections.abc import Iterator
 from io import BufferedReader
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -130,7 +131,7 @@ class Backend:
     :ivar bool pic:         Whether this object is position-independent
     :ivar bool execstack:   Whether this executable has an executable stack
     :ivar str provides:     The name of the shared library dependancy that this object resolves
-    :ivar list symbols:     A list of symbols provided by this object, sorted by address
+    :ivar list symbols:     Symbols indexed for address lookup, sorted by relative address
     :ivar gopclntab:        The Go runtime's function table, if this object has one, else None
     :ivar has_memory:       Whether this backend is backed by a Clemory or not. As it stands now, a backend should still
                             define `min_addr` and `max_addr` even if `has_memory` is False.
@@ -554,6 +555,12 @@ class Backend:
         )
         return self.thread_registers().items()
 
+    def iter_symbols(self) -> Iterator[Symbol]:
+        """
+        Yield all symbols in address order, including metadata omitted from address lookup.
+        """
+        return iter(self.symbols)
+
     def get_symbol(self, name: str) -> Symbol | None:  # pylint: disable=no-self-use,unused-argument
         """
         Stub function. Implement to find the symbol with name `name`.
@@ -628,7 +635,7 @@ class Backend:
     def __setstate__(self, state):
         state["symbols"] = sortedcontainers.SortedKeyList(state["symbols"], key=self._get_symbol_relative_addr)
         self.__dict__.update(state)
-        for sym in self.symbols:
+        for sym in self.iter_symbols():
             sym.owner = self
 
     def __contains__(self, thing: int) -> bool:
