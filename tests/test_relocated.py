@@ -5,6 +5,32 @@ import os
 import cle
 
 
+def test_elf_absolute_symbol():
+    filename = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../binaries/tests/x86_64/absolute_symbol")
+    ld = cle.Loader(filename, auto_load_libs=False, main_opts={"base_addr": 0x600000})
+    obj = ld.main_object
+    maximum = obj.get_symbol("max_value")
+    assert maximum is not None
+    assert maximum.linked_addr == maximum.rebased_addr == 0xFFFFFFFFFFFFFFFF
+    assert ld.find_symbol(maximum.rebased_addr) is maximum
+    file_symbol = obj.get_symbol("absolute_symbol.o")
+    assert file_symbol is not None and file_symbol.linked_addr == file_symbol.rebased_addr == 0
+    assert file_symbol in ld.symbols
+    assert list(ld.find_all_symbols(file_symbol.name)) == [file_symbol]
+    assert ld.find_symbol(0) is None
+    function = obj.get_symbol("add_one")
+    assert function is not None and ld.find_symbol(obj.mapped_base + 0x1000) is function
+
+
+def test_elf_version_symbol():
+    filename = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../binaries/tests/x86_64/libc.so.6")
+    ld = cle.Loader(filename, auto_load_libs=False)
+    version = ld.main_object.get_symbol("GLIBC_2.3.4")
+    assert version is not None and version.rebased_addr == 0
+    assert version in ld.symbols
+    assert ld.find_symbol(0) is None
+
+
 def test_relocated():
     filename = os.path.join(
         os.path.dirname(os.path.realpath(__file__)),
@@ -94,6 +120,8 @@ def test_local_symbol_reloc():
 
 
 if __name__ == "__main__":
+    test_elf_absolute_symbol()
+    test_elf_version_symbol()
     test_relocated()
     test_first_fit()
     test_local_symbol_reloc()

@@ -638,9 +638,9 @@ class Loader:
     def symbols(self) -> Iterator[Symbol]:
         peeks = []
         for so in self.all_objects:
-            if so.symbols:
-                i = iter(so.symbols)
-                n = next(i)
+            i = so.iter_symbols()
+            n = next(i, None)
+            if n is not None:
                 peeks.append((n, i))
         while peeks:
             element = min(
@@ -666,7 +666,7 @@ class Loader:
         :param exclude_forwards:    Whether to exclude forward symbols. Default True.
         """
         for so in self.all_objects:
-            for sym in so.symbols:
+            for sym in so.iter_symbols():
                 if sym is None:
                     continue
                 if sym.name != name:
