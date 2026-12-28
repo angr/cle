@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import unittest
 
@@ -78,6 +79,27 @@ def test_ppc64_abiv1_untyped_function_import():
     expected = descriptors(pristine)
     assert expected, "the pristine fixture has no jump slots to compare"
     assert descriptors(untyped) == expected
+
+
+def test_extern_allocate_overflow_no_double_rebase():
+    ld = cle.Loader(
+        io.BytesIO(b"\x90\x90\x90\x90"),
+        main_opts={"backend": "blob", "arch": "amd64", "base_addr": 0x400000, "entry_point": 0x400000},
+    )
+    ext = ld.extern_object
+    half = ext.map_size // 2
+    # 1) Cumulative allocations overflowing into _next_object must not add ext.mapped_base twice
+    a0 = ext.allocate(size=half, alignment=8)
+    assert ld.find_object_containing(a0) is ext
+    addr1 = ext.allocate(size=half, alignment=8)
+    assert ext._next_object is not None
+    assert ld.find_object_containing(addr1) is ext._next_object
+    assert ext._next_object.min_addr <= addr1 <= ext._next_object.max_addr
+
+    # 2) Large single allocation (>= ext.map_size) must reserve enough map_size past _finalize_tls()
+    addr2 = ext.allocate(size=ext.map_size, alignment=0x10)
+    assert ext._next_object._next_object is not None
+    assert ld.find_object_containing(addr2) is ext._next_object._next_object
 
 
 if __name__ == "__main__":
