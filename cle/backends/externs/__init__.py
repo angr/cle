@@ -194,14 +194,16 @@ class ExternObject(Backend):
                 # we're at the end of the line. make a new extern object
                 # this should only be hit if we're doing this outside a loading pass
                 self._make_new_externs(size, alignment, tls)
-            result = self._next_object.allocate(size=size, alignment=alignment, thumb=thumb, tls=tls)
+            return self._next_object.allocate(size=size, alignment=alignment, thumb=thumb, tls=tls)
         return result + (0 if tls else self.mapped_base)
 
     def _make_new_externs(self, size, alignment, tls):
+        tls_size = max(size + alignment + 1, 0x1000) if tls else 0x1000
+        map_size = max(size + alignment + tls_size + 0x20, 0x8000) if not tls else 0x8000
         self._next_object = ExternObject(
             self.loader,
-            map_size=max(size + alignment, 0x8000) if not tls else 0x8000,
-            tls_size=max(size + alignment, 0x1000) if tls else 0x1000,
+            map_size=map_size,
+            tls_size=tls_size,
         )
         self._next_object._finalize_tls()
         self.loader._internal_load(self._next_object)
