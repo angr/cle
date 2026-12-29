@@ -194,12 +194,13 @@ class ExternObject(Backend):
                 # we're at the end of the line. make a new extern object
                 # this should only be hit if we're doing this outside a loading pass
                 self._make_new_externs(size, alignment, tls)
+                assert self._next_object is not None
             return self._next_object.allocate(size=size, alignment=alignment, thumb=thumb, tls=tls)
         return result + (0 if tls else self.mapped_base)
 
-    def _make_new_externs(self, size, alignment, tls):
+    def _make_new_externs(self, size: int, alignment: int, tls: bool):
         tls_size = max(size + alignment + 1, 0x1000) if tls else 0x1000
-        map_size = max(size + alignment + tls_size + 0x20, 0x8000) if not tls else 0x8000
+        map_size = max(ALIGN_UP(size + alignment + tls_size + 0x20, 0x1000), 0x8000) if not tls else 0x8000
         self._next_object = ExternObject(
             self.loader,
             map_size=map_size,
@@ -208,7 +209,7 @@ class ExternObject(Backend):
         self._next_object._finalize_tls()
         self.loader._internal_load(self._next_object)
 
-    def _allocate(self, size=1, alignment=8, thumb=False, tls=False):
+    def _allocate(self, size=1, alignment=8, thumb=False, tls=False) -> int | None:
         if tls:
             start = self.tls_next_addr
             limit = self.tls_data_size
@@ -218,7 +219,7 @@ class ExternObject(Backend):
 
         addr = ALIGN_UP(start, alignment) | thumb
         next_start = addr + size
-        if next_start >= limit:
+        if next_start > limit:
             if self._is_mapped:
                 return None
             else:
