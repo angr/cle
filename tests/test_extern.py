@@ -97,7 +97,14 @@ def test_extern_allocate_overflow_no_double_rebase():
     assert ld.find_object_containing(addr1) is ext1
     assert ext1.min_addr <= addr1 <= ext1.max_addr
 
-    # 2) Large single allocation (> ext.map_size) must reserve enough map_size past _finalize_tls()
+    # 2) Exact-fit allocation filling the remainder of ext0 (next_start == limit) stays in ext0
+    rem0 = ext0.map_size - ext0.next_addr
+    assert rem0 > 0
+    addr_exact = ext0.allocate(size=rem0, alignment=1)
+    assert ld.find_object_containing(addr_exact) is ext0
+    assert ext1._next_object is None
+
+    # 3) Large single allocation (> ext.map_size) must reserve enough map_size past _finalize_tls()
     verybig = ext0.map_size + 1
     addr2 = ext0.allocate(size=verybig, alignment=0x10)
     ext2 = ext1._next_object
