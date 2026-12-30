@@ -76,11 +76,12 @@ def _immediate_addr(reloc):
 
 
 class R_MIPS_HI16(GenericAbsoluteReloc):
-    __slots__ = ("matching_lo16",)
+    __slots__ = ("matching_lo16", "_high_addend")
 
     def __init__(self, owner, symbol, relative_addr, addend=None):
         super().__init__(owner, symbol, relative_addr, addend)
         self.matching_lo16: R_MIPS_LO16 | None = None  # set by the next R_MIPS_LO16 of the same symbol
+        self._high_addend: int | None = None
         owner._unpaired_mips_hi16.setdefault(symbol, []).append(self)
 
     def relocate(self):
@@ -95,7 +96,9 @@ class R_MIPS_HI16(GenericAbsoluteReloc):
 
         high = (self.value + low_addend + 0x8000) >> 16
         addr = _immediate_addr(self)
-        self.owner.memory.pack_word(addr, self.owner.memory.unpack_word(addr, size=2) + high, size=2)
+        if self._high_addend is None:  # saved because it is overwritten below
+            self._high_addend = self.owner.memory.unpack_word(addr, size=2)
+        self.owner.memory.pack_word(addr, self._high_addend + high, size=2)
         return True
 
 

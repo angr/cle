@@ -100,6 +100,22 @@ class TestMipsHiLo16(unittest.TestCase):
                 # Only the lui at 0x29014 changed, to its final value
                 assert self._text(ld) == before[:0x14] + self.EXPECTED[0x14:0x18] + before[0x18:]
 
+    def test_hi16_relocated_twice(self):
+        ld = self._load(perform_relocations=False)
+        hi16s = [reloc for reloc in ld.main_object.relocs if isinstance(reloc, R_MIPS_HI16)]
+        assert len(hi16s) == 4
+        for reloc in hi16s:
+            offset = reloc.rebased_addr - self.BASE
+            for _ in range(2):
+                assert reloc.relocate()
+                assert self._text(ld)[offset : offset + 4] == self.EXPECTED[offset : offset + 4]
+
+    def test_every_relocation_twice(self):
+        ld = self._load(perform_relocations=True)
+        for reloc in ld.main_object.relocs:
+            assert reloc.relocate()
+        assert self._text(ld) == self.EXPECTED
+
     def test_hi16_without_lo16(self):
         ld = self._load(perform_relocations=False)
         hi16 = next(reloc for reloc in ld.main_object.relocs if reloc.rebased_addr == 0x29000)
