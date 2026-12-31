@@ -24,6 +24,7 @@ from cle.backends.symbol import SymbolType
 from cle.structs import DataDirectory, MemRegion, MemRegionSort, PointerArray, StringBlob, StructArray
 from cle.utils import extract_null_terminated_bytestr
 
+from .pdb_symbol_cache import PDBSymbols, load_pdb_symbol_cache, pdb_symbol_cache_key, store_pdb_symbol_cache
 from .regions import PESection
 from .relocation import get_relocation
 from .relocation.generic import IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_HIGHADJ, DllImport
@@ -257,22 +258,56 @@ class PE(Backend):
             return
 
         log.debug("Loading symbols from %s", pdb_path)
+        cache_key = pdb_symbol_cache_key(pdb_path)
+        pdb_symbols = None if cache_key is None else load_pdb_symbol_cache(cache_key)
+        if pdb_symbols is None:
+            pdb_symbols = self._parse_pdb_symbols(pdb_path)
+            if pdb_symbols is None:
+                return
+            if cache_key is not None:
+                store_pdb_symbol_cache(cache_key, pdb_symbols)
+
+        symbols = [
+            WinSymbol(self, name, rva, False, False, None, None, symbol_type)
+            for name, rva, symbol_type in zip(
+                pdb_symbols.names, pdb_symbols.relative_addrs, pdb_symbols.types, strict=True
+            )
+        ]
+        if log.isEnabledFor(logging.DEBUG):
+            for symb in symbols:
+                log.debug("Adding symbol %s", symb)
+        self.symbols.update(symbols)
+
+    #
+    # Private methods
+    #
+
+    @staticmethod
+    def _parse_pdb_symbols(pdb_path) -> PDBSymbols | None:
+        """
+        Get the symbols of a PDB file with pyxdia.
+
+        :return: The symbols. None if pyxdia cannot load the PDB file.
+        """
+        assert pyxdia is not None
         try:
             pdb = pyxdia.PDB(pdb_path)
         except:  # noqa:E722 pylint:disable=bare-except
             log.exception("Failed to load PDB at %s", pdb_path)
-            return
+            return None
 
         if pdb.globals is None:  # pdbs may not have global symbols
             iterator = pdb.publics
         else:
             iterator = itertools.chain(pdb.globals, pdb.publics)
 
+        names = []
+        relative_addrs = []
+        types = []
         for item in iterator:
             rva = item["relativeVirtualAddress"]
             if rva is None:
                 continue
-            name = item["name"]
             tag = str(item["symTag"])
             if tag == "PublicSymbol":
                 # Marshall publics to data or function
@@ -281,13 +316,10 @@ class PE(Backend):
                 "Data": SymbolType.TYPE_OBJECT,
                 "Function": SymbolType.TYPE_FUNCTION,
             }.get(tag, SymbolType.TYPE_OTHER)
-            symb = WinSymbol(self, name, rva, False, False, None, None, symbol_type)
-            log.debug("Adding symbol %s", str(symb))
-            self.symbols.add(symb)
-
-    #
-    # Private methods
-    #
+            names.append(item["name"])
+            relative_addrs.append(rva)
+            types.append(symbol_type)
+        return PDBSymbols(names, relative_addrs, types)
 
     def _get_memory_mapped_image(self, max_virtual_address=0x100000000) -> bytes:
         """
