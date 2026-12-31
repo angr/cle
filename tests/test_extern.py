@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import unittest
 
@@ -78,6 +79,38 @@ def test_ppc64_abiv1_untyped_function_import():
     expected = descriptors(pristine)
     assert expected, "the pristine fixture has no jump slots to compare"
     assert descriptors(untyped) == expected
+
+
+def test_extern_allocate_overflow_no_double_rebase():
+    ld = cle.Loader(
+        io.BytesIO(b"\x90\x90\x90\x90"),
+        main_opts={"backend": "blob", "arch": "amd64", "base_addr": 0x400000, "entry_point": 0x400000},
+    )
+    ext0 = ld.extern_object
+    half = ext0.map_size // 2
+    # 1) Cumulative allocations overflowing into _next_object must not add ext.mapped_base twice
+    a0 = ext0.allocate(size=half, alignment=8)
+    assert ld.find_object_containing(a0) is ext0
+    addr1 = ext0.allocate(size=half + 1, alignment=8)
+    ext1 = ext0._next_object
+    assert ext1 is not None
+    assert ld.find_object_containing(addr1) is ext1
+    assert ext1.min_addr <= addr1 <= ext1.max_addr
+
+    # 2) Exact-fit allocation filling the remainder of ext0 (next_start == limit) stays in ext0
+    rem0 = ext0.map_size - ext0.next_addr
+    assert rem0 > 0
+    addr_exact = ext0.allocate(size=rem0, alignment=1)
+    assert ld.find_object_containing(addr_exact) is ext0
+    assert ext1._next_object is None
+
+    # 3) Large single allocation (> ext.map_size) must reserve enough map_size past _finalize_tls()
+    verybig = ext0.map_size + 1
+    addr2 = ext0.allocate(size=verybig, alignment=0x10)
+    ext2 = ext1._next_object
+    assert ext2 is not None
+    assert ld.find_object_containing(addr2) is ext2
+    assert ext2.map_size >= verybig
 
 
 if __name__ == "__main__":
