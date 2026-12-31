@@ -19,7 +19,7 @@ class PEThreadManager(ThreadManager):
             rva = AT.from_lva(obj.tls_index_address, obj).to_rva()
             if rva > 0 and rva in obj.memory:
                 try:
-                    obj.memory.pack_word(rva, obj.tls_module_id)
+                    obj.memory.pack_word(rva, obj.tls_module_id, size=4)
                 except KeyError:
                     _l.warning(
                         "TLS index address %#x (RVA %#x) does not exist or is not writable.", obj.tls_index_address, rva
