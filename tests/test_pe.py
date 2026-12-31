@@ -1,8 +1,10 @@
 #!/usr/bin/env python
 from __future__ import annotations
 
+import io
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -397,10 +399,44 @@ class TestPEBackend(unittest.TestCase):
         assert isinstance(obj, cle.PE)
 
         assert obj.supports_nx
-        assert obj.entry == obj.mapped_base
+        assert obj.entry == 0
         assert obj.find_section_containing(obj.entry) is None
         assert [section.name for section in obj.sections] == [".rdata", ".rsrc"]
         assert not any(section.is_executable for section in obj.sections)
+
+    def test_zero_address_of_entry_point_returns_zero(self):
+        def _make_pe_dll(entry_rva: int, image_base: int = 0x180000000) -> bytes:
+            dos = bytearray(0x80)
+            dos[0:2] = b"MZ"
+            struct.pack_into("<I", dos, 0x3C, 0x80)
+            coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 0xF0, 0x2022)
+            opt = bytearray(0xF0)
+            struct.pack_into("<HBBIIIII", opt, 0, 0x20B, 14, 0, 0x200, 0, 0, entry_rva, 0x1000)
+            struct.pack_into("<QII", opt, 24, image_base, 0x1000, 0x200)
+            struct.pack_into("<HHHHHHIIIIHH", opt, 40, 6, 0, 0, 0, 6, 0, 0, 0x2000, 0x200, 0, 3, 0x0160)
+            struct.pack_into("<QQQQII", opt, 72, 0x100000, 0x1000, 0x100000, 0x1000, 0, 16)
+            sec = struct.pack("<8sIIIIIIHHI", b".text\x00\x00\x00", 0x10, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0x60000020)
+            return (bytes(dos) + b"PE\x00\x00" + coff + bytes(opt) + sec).ljust(0x200, b"\x00") + b"\xc3".ljust(
+                0x200, b"\x00"
+            )
+
+        zero_dll = _make_pe_dll(0)
+        ld_default = cle.Loader(io.BytesIO(zero_dll), auto_load_libs=False)
+        assert ld_default.main_object.entry == 0
+
+        ld_rebased = cle.Loader(io.BytesIO(zero_dll), auto_load_libs=False, main_opts={"base_addr": 0x20000000})
+        assert ld_rebased.main_object.entry == 0
+
+        ld_custom = cle.Loader(
+            io.BytesIO(zero_dll),
+            auto_load_libs=False,
+            main_opts={"base_addr": 0x20000000, "entry_point": 0x180001004},
+        )
+        assert ld_custom.main_object.entry == 0x20001004
+
+        nonzero_dll = _make_pe_dll(0x1000)
+        ld_nonzero = cle.Loader(io.BytesIO(nonzero_dll), auto_load_libs=False, main_opts={"base_addr": 0x20000000})
+        assert ld_nonzero.main_object.entry == 0x20001000
 
 
 # pylint: disable=no-self-use
