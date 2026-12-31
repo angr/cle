@@ -170,6 +170,8 @@ class ELF(MetaELF):
         self.jmprel = OrderedDict()
         self.rela_type = None
         self.__parsed_reloc_tables = set()
+        # R_MIPS_HI16 relocations waiting for their R_MIPS_LO16, by symbol
+        self._unpaired_mips_hi16 = {}
 
         # DWARF data
         self.has_dwarf_info = bool(self._reader.has_dwarf_info())
@@ -1453,6 +1455,8 @@ class ELF(MetaELF):
                 if reloc is not None:
                     relocs.append(reloc)
                     self.relocs.append(reloc)
+
+        self._unpaired_mips_hi16.clear()  # prevents pairing across tables
 
         for reloc in relocs:
             if reloc.symbol.name != "" and (force_jmprel or got_min <= reloc.linked_addr < got_max):
