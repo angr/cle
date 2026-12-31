@@ -1055,6 +1055,7 @@ class ELF(MetaELF):
                         subr.void = "DW_AT_type" not in specification.attributes
 
                 subprogram.inlined_functions.append(subr)
+                subprogram.inlined_functions_lookup[subr.dwoffset] = subr
 
                 sub_block = self._load_die_lex_block(sub_die, aranges, expr_parser, type_list, file_path, subprogram)
                 if sub_block is not None:

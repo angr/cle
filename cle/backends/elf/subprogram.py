@@ -88,6 +88,7 @@ class Subprogram(LexicalBlock):
         super().__init__(low_pc, high_pc, ranges, source_file, source_line, source_column, name)
         self.local_variables: list[Variable] = []
         self.inlined_functions: list[InlinedFunction] = []
+        self.inlined_functions_lookup: dict[int, InlinedFunction] = {}
 
     def rebase(self, delta: int):
         super().rebase(delta)
