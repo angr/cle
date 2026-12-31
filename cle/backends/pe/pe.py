@@ -289,6 +289,7 @@ class PE(Backend):
 
         :return: The symbols. None if pyxdia cannot load the PDB file.
         """
+        assert pyxdia is not None
         try:
             pdb = pyxdia.PDB(pdb_path)
         except:  # noqa:E722 pylint:disable=bare-except

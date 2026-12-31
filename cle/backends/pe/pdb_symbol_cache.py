@@ -104,6 +104,7 @@ def load_pdb_symbol_cache(key: PDBSymbolCacheKey) -> PDBSymbols | None:
 
     :return: The symbols. None if the cache file does not exist, is not valid for the PDB file, or is corrupted.
     """
+    assert zstd is not None
     try:
         with open(key.cache_path, "rb") as f:
             doc = json.loads(zstd.decompress(f.read()))
@@ -132,6 +133,7 @@ def store_pdb_symbol_cache(key: PDBSymbolCacheKey, symbols: PDBSymbols) -> bool:
 
     :return: True if the cache file was written. False otherwise.
     """
+    assert zstd is not None
     type_values = [symbol_type.value for symbol_type in symbols.types]
     if not _is_valid(symbols.names, symbols.relative_addrs, type_values):
         return False
