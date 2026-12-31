@@ -139,6 +139,12 @@ class Backend:
     is_default = False
     is_outer = False
 
+    # The first symbol of each name in `symbols`. None before get_symbol builds the index.
+    # We only add symbols to `symbols`, so get_symbol builds the index again when the number of symbols changes.
+    # Remember to set this index to None if you remove a symbol from `symbols` or rename a symbol.
+    _symbol_name_index: dict[str, Symbol] | None = None
+    _symbol_name_index_size: int = 0
+
     def __init__(
         self,
         binary,
@@ -560,11 +566,16 @@ class Backend:
         """
         if name in self._symbol_cache:
             return self._symbol_cache[name]
-        for sym in self.symbols:
-            if sym.name == name:
-                self._symbol_cache[name] = sym
-                return sym
-        return None
+        index = self._symbol_name_index
+        if index is None or self._symbol_name_index_size != len(self.symbols):
+            # We iterate in reverse, so the first symbol of each name is the one that stays in the index
+            index = {sym.name: sym for sym in reversed(self.symbols)}
+            self._symbol_name_index = index
+            self._symbol_name_index_size = len(self.symbols)
+        sym = index.get(name)
+        if sym is not None:
+            self._symbol_cache[name] = sym
+        return sym
 
     @property
     def available_arches(self) -> list[str]:
@@ -623,6 +634,8 @@ class Backend:
     def __getstate__(self):
         state = self.__dict__.copy()
         state["symbols"] = list(state["symbols"])
+        state.pop("_symbol_name_index", None)
+        state.pop("_symbol_name_index_size", None)
         return state
 
     def __setstate__(self, state):
