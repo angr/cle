@@ -5,12 +5,15 @@ import copy
 import logging
 import os
 import pathlib
+import struct
 import xml.etree.ElementTree
 from collections import OrderedDict, defaultdict
-from typing import cast
+from collections.abc import Mapping
+from typing import Any, cast
 
 import archinfo
 from elftools.common.exceptions import DWARFError, ELFError, ELFParseError
+from elftools.construct import Container
 from elftools.dwarf import callframe
 from elftools.dwarf.compileunit import CompileUnit
 from elftools.dwarf.descriptions import describe_attr_value, describe_form_class
@@ -19,6 +22,8 @@ from elftools.dwarf.dwarf_expr import DWARFExprParser
 from elftools.dwarf.dwarfinfo import DWARFInfo
 from elftools.dwarf.ranges import BaseAddressEntry, RangeEntry
 from elftools.elf import dynamic, elffile, enums, sections
+from elftools.elf import relocation as relocation_module
+from elftools.elf.gnuversions import GNUVerSymSection
 from elftools.elf.relocation import RelocationSection, RelrRelocationSection
 from sortedcontainers import SortedDict
 
@@ -73,6 +78,220 @@ additional_e_machine_mappings: dict[int, str] = {
     0x5441: "Fujitsu FR-V",
     0x9026: "DEC Alpha",
 }
+
+
+def _reverse_enum(mapping: Mapping[str, int | str]) -> dict[int, str]:
+    """
+    Invert a pyelftools enum mapping, keeping only the numeric entries.
+    """
+    return {value: name for name, value in mapping.items() if type(value) is int and isinstance(name, str)}
+
+
+# pyelftools maps the raw fields of Elf_Sym to these names, and leaves unknown values as integers.
+_ST_BIND = _reverse_enum(enums.ENUM_ST_INFO_BIND)
+_ST_TYPE = _reverse_enum(enums.ENUM_ST_INFO_TYPE)
+_ST_VISIBILITY = _reverse_enum(enums.ENUM_ST_VISIBILITY)
+_ST_SHNDX = _reverse_enum(enums.ENUM_ST_SHNDX)
+
+# struct formats of Elf32_Sym and Elf64_Sym, indexed by (little endian, ELF class).
+_ELF_SYM_FORMATS = {
+    (True, 32): struct.Struct("<IIIBBH"),
+    (False, 32): struct.Struct(">IIIBBH"),
+    (True, 64): struct.Struct("<IBBHQQ"),
+    (False, 64): struct.Struct(">IBBHQQ"),
+}
+
+# struct formats of Elf32_Rel, Elf32_Rela, Elf64_Rel and Elf64_Rela, indexed by
+# (little endian, ELF class, RELA). MIPS64 relocations use a different layout and are not listed.
+_ELF_RELOC_FORMATS = {
+    (True, 32, False): struct.Struct("<II"),
+    (False, 32, False): struct.Struct(">II"),
+    (True, 32, True): struct.Struct("<IIi"),
+    (False, 32, True): struct.Struct(">IIi"),
+    (True, 64, False): struct.Struct("<QQ"),
+    (False, 64, False): struct.Struct(">QQ"),
+    (True, 64, True): struct.Struct("<QQq"),
+    (False, 64, True): struct.Struct(">QQq"),
+}
+
+
+def _bulk_parse_symbol_table(symtab: sections.Section) -> list[sections.Symbol] | None:
+    """
+    Parse every symbol of a pyelftools SymbolTableSection at once with :mod:`struct`.
+
+    pyelftools parses each symbol table entry through construct and scans the string table for each
+    symbol name separately, which dominates symbol registration. This returns a list of pyelftools
+    Symbol objects equal to list(symtab.iter_symbols()), or None when the table cannot be read
+    exactly as pyelftools would read it, in which case the caller falls back to pyelftools.
+    """
+    if type(symtab) is not sections.SymbolTableSection:
+        return None
+    strtab = symtab.stringtable
+    if type(strtab) is not sections.StringTableSection:
+        # For example the _DynamicStringTable used for binaries without section headers, which decodes
+        # names differently.
+        return None
+    structs = symtab.structs
+    elfclass = structs.elfclass
+    fmt = _ELF_SYM_FORMATS.get((structs.little_endian, elfclass))
+    if fmt is None or symtab["sh_entsize"] != fmt.size:
+        return None
+    sh_offset = symtab["sh_offset"]
+    strtab_offset = strtab["sh_offset"]
+    if sh_offset is None or strtab_offset is None or symtab.stream is None or strtab.stream is None:
+        return None
+    size = symtab.num_symbols() * fmt.size
+    try:
+        symtab.stream.seek(sh_offset)
+        data = symtab.stream.read(size)
+        strtab.stream.seek(strtab_offset)
+        strs = strtab.stream.read(strtab["sh_size"])
+    except Exception:  # pylint: disable=broad-except
+        return None
+    if len(data) != size or len(strs) != strtab["sh_size"]:
+        return None
+
+    names: dict[int, str] = {}
+    result: list[sections.Symbol] = []
+    append = result.append
+    strs_len = len(strs)
+    is_64 = elfclass == 64
+    for values in fmt.iter_unpack(data):
+        if is_64:
+            st_name, st_info, st_other, st_shndx, st_value, st_size = values
+        else:
+            st_name, st_value, st_size, st_info, st_other, st_shndx = values
+        name = names.get(st_name)
+        if name is None:
+            # pyelftools reads the name from the start of the string at st_name until the next NUL byte,
+            # possibly past the end of the string table section, and uses '' if no NUL byte is found or
+            # if the string is empty.
+            if st_name >= strs_len:
+                return None
+            end = strs.find(b"\x00", st_name)
+            if end < 0:
+                return None
+            name = strs[st_name:end].decode("utf-8", errors="replace")
+            names[st_name] = name
+        st_info_fields = Container(
+            bind=_ST_BIND.get(st_info >> 4, st_info >> 4), type=_ST_TYPE.get(st_info & 0xF, st_info & 0xF)
+        )
+        st_other_fields = Container(local=st_other >> 5, visibility=_ST_VISIBILITY.get(st_other & 0x7, st_other & 0x7))
+        st_shndx_value = _ST_SHNDX.get(st_shndx, st_shndx)
+        if is_64:
+            entry = Container(
+                st_name=st_name,
+                st_info=st_info_fields,
+                st_other=st_other_fields,
+                st_shndx=st_shndx_value,
+                st_value=st_value,
+                st_size=st_size,
+            )
+        else:
+            entry = Container(
+                st_name=st_name,
+                st_value=st_value,
+                st_size=st_size,
+                st_info=st_info_fields,
+                st_other=st_other_fields,
+                st_shndx=st_shndx_value,
+            )
+        append(sections.Symbol(entry, name))
+    return result
+
+
+def _versym_index(vertable: sections.Section, n: int) -> int | None:
+    """
+    Return the raw version index of symbol n from a GNU versym section.
+
+    pyelftools' GNUVerSymSection.get_symbol also looks up the symbol name in the linked symbol
+    table, which is not used here, so read the 16-bit entry directly. Returns None if the direct
+    read is not applicable, in which case the caller uses pyelftools.
+    """
+    if type(vertable) is not GNUVerSymSection or vertable["sh_entsize"] != 2:
+        return None
+    sh_offset = vertable["sh_offset"]
+    stream = vertable.stream
+    if sh_offset is None or stream is None or n < 0:
+        return None
+    try:
+        stream.seek(sh_offset + n * 2)
+        data = stream.read(2)
+    except Exception:  # pylint: disable=broad-except
+        return None
+    if len(data) != 2:
+        return None
+    return int.from_bytes(data, "little" if vertable.structs.little_endian else "big")
+
+
+def _bulk_parse_relocations(section: RelocationSection) -> list[relocation_module.Relocation] | None:
+    """
+    Parse every entry of a pyelftools RelocationSection at once with :mod:`struct`.
+
+    Returns a list of pyelftools Relocation objects equal to list(section.iter_relocations()),
+    or None when the section cannot be read exactly as pyelftools would read it, in which case the
+    caller falls back to pyelftools.
+    """
+    if type(section) is not RelocationSection:
+        return None
+    structs = section.structs
+    elfclass = structs.elfclass
+    if elfclass == 64 and structs.e_machine == "EM_MIPS":
+        # MIPS64 uses a non-standard relocation layout.
+        return None
+    rela = section.is_RELA()
+    fmt = _ELF_RELOC_FORMATS.get((structs.little_endian, elfclass, rela))
+    if fmt is None or section.entry_size != fmt.size:
+        return None
+    # RelocationTable reads from its own stream reference, which cle redirects together with .stream.
+    stream = section._stream
+    if stream is None or section._offset is None:
+        return None
+    size = section.num_relocations() * fmt.size
+    try:
+        stream.seek(section._offset)
+        data = stream.read(size)
+    except Exception:  # pylint: disable=broad-except
+        return None
+    if len(data) != size:
+        return None
+
+    if elfclass == 64:
+        sym_shift, sym_mask, type_mask = 32, 0xFFFFFFFF, 0xFFFFFFFF
+    else:
+        sym_shift, sym_mask, type_mask = 8, 0xFFFFFF, 0xFF
+    elffile_ = section.elffile
+    Relocation = relocation_module.Relocation
+    result: list[relocation_module.Relocation] = []
+    append = result.append
+    if rela:
+        for r_offset, r_info, r_addend in fmt.iter_unpack(data):
+            append(
+                Relocation(
+                    Container(
+                        r_offset=r_offset,
+                        r_info=r_info,
+                        r_info_sym=(r_info >> sym_shift) & sym_mask,
+                        r_info_type=r_info & type_mask,
+                        r_addend=r_addend,
+                    ),
+                    elffile_,
+                )
+            )
+    else:
+        for r_offset, r_info in fmt.iter_unpack(data):
+            append(
+                Relocation(
+                    Container(
+                        r_offset=r_offset,
+                        r_info=r_info,
+                        r_info_sym=(r_info >> sym_shift) & sym_mask,
+                        r_info_type=r_info & type_mask,
+                    ),
+                    elffile_,
+                )
+            )
+    return result
 
 
 class ELF(MetaELF):
@@ -170,6 +389,8 @@ class ELF(MetaELF):
         self.jmprel = OrderedDict()
         self.rela_type = None
         self.__parsed_reloc_tables = set()
+        # Per symbol table caches for bulk-parsed pyelftools symbols, keyed by id(symbol table).
+        self._bulk_symtabs: dict[int, tuple[Any, list | None]] = {}
 
         # DWARF data
         self.has_dwarf_info = bool(self._reader.has_dwarf_info())
@@ -425,6 +646,28 @@ class ELF(MetaELF):
     def symbols_by_name(self):
         return self._symbols_by_name.copy()
 
+    def _pyelftools_symbol(self, symbol_table, symid: int):
+        """
+        Return the pyelftools symbol at index ``symid`` of ``symbol_table``, using a bulk-parsed cache.
+        """
+        cache = self._bulk_symtabs.get(id(symbol_table))
+        if cache is None or cache[0] is not symbol_table:
+            cache = (symbol_table, _bulk_parse_symbol_table(symbol_table))
+            self._bulk_symtabs[id(symbol_table)] = cache
+        syms = cache[1]
+        if syms is not None and 0 <= symid < len(syms):
+            return syms[symid]
+        return symbol_table.get_symbol(symid)
+
+    def _symbol_version_index(self, symid: int):
+        """
+        Return the raw version index of symbol ``symid`` from the versym table.
+        """
+        direct = _versym_index(self._vertable, symid)
+        if direct is not None:
+            return direct
+        return self._vertable.get_symbol(symid).entry.ndx
+
     def get_symbol(self, symid, symbol_table=None):  # pylint: disable=arguments-differ,arguments-renamed
         """
         Gets a Symbol object for the specified symbol.
@@ -439,7 +682,7 @@ class ELF(MetaELF):
             if symbol_table is None:
                 raise TypeError("Must specify the symbol table to look up symbols by index")
             try:
-                re_sym = symbol_table.get_symbol(symid)
+                re_sym = self._pyelftools_symbol(symbol_table, symid)
             except Exception:  # pylint: disable=broad-except
                 log.exception("Error parsing symbol %#08x", symid)
                 return None
@@ -448,7 +691,7 @@ class ELF(MetaELF):
             if cached is not None:
                 return cached
             if self.hashtable is not None and symbol_table is self.hashtable.symtab and self._vertable is not None:
-                version = self._vertable.get_symbol(symid).entry.ndx
+                version = self._symbol_version_index(symid)
         elif isinstance(symid, str):
             if not symid:
                 log.warning("Trying to resolve a symbol by its empty name")
@@ -463,7 +706,7 @@ class ELF(MetaELF):
                 return None
             cache_key = self._symbol_to_tuple(re_sym)
             if self._vertable is not None:
-                version = self._vertable.get_symbol(idx).entry.ndx
+                version = self._symbol_version_index(idx)
         elif isinstance(symid, sections.Symbol):
             cache_key = self._symbol_to_tuple(symid)
             cached = self._symbol_cache.get(cache_key, None)
@@ -1405,7 +1648,10 @@ class ELF(MetaELF):
             )
             return
         relocs = []
-        for readelf_reloc in section.iter_relocations():
+        readelf_relocs = _bulk_parse_relocations(section)
+        if readelf_relocs is None:
+            readelf_relocs = section.iter_relocations()
+        for readelf_reloc in readelf_relocs:
             # Handle packed RELR relocations specially
             # These entries lack r_info_sym/r_info_type, so this branch must be
             # exclusive — do NOT fall through into later cases.
@@ -1627,7 +1873,10 @@ class ELF(MetaELF):
             self.compiler = compiler, version
 
     def __register_section_symbols(self, sec_re):
-        self.symbols.update(self.get_symbol(sym_re) for sym_re in sec_re.iter_symbols())
+        syms = _bulk_parse_symbol_table(sec_re)
+        if syms is None:
+            syms = sec_re.iter_symbols()
+        self.symbols.update(self.get_symbol(sym_re) for sym_re in syms)
 
     def __relocate_mips(self, symtab):
         if "DT_MIPS_BASE_ADDRESS" not in self._dynamic:
