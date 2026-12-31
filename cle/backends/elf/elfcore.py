@@ -213,25 +213,47 @@ class ELFCore(ELF):
 
         if not self._threads:
             log.warning("Could not find thread info, cannot initialize registers")
-        elif self.arch.name == "X86" and "segments" not in self._threads[0]:
-            if "AT_RANDOM" in self.auxv:
-                log.warning(
-                    "This core dump does not contain TLS information. "
-                    "threads will be matched to TLS regions via heuristics"
-                )
-                pointer_rand = self.auxv["AT_RANDOM"][4:8]
-                all_locations = [
-                    addr - 0x18
-                    for addr in self.__dummy_clemory.find(pointer_rand)
-                    if self.__dummy_clemory.unpack_word(addr - 0x18) == addr - 0x18
-                ]
-                # the heuristic is that generally threads are allocated with descending tls addresses
-                for thread, loc in zip(self._threads, reversed(all_locations)):
-                    thread["segments"] = {thread["registers"]["gs"] >> 3: (loc, 0xFFFFF, 0x51)}
-            else:
-                log.warning("This core dump does not contain TLS or auxv information. TLS information will be wrong.")
-                for thread in self._threads:
-                    thread["segments"] = {thread["registers"]["gs"] >> 3: (0, 0xFFFFFFFF, 0x51)}
+        elif self.arch.name == "X86":
+            self._initialize_x86_tls()
+
+    def _initialize_x86_tls(self):
+        missing_threads = [thread for thread in self._threads if "segments" not in thread]
+        if not missing_threads:
+            return
+
+        # Once any thread has an explicit note, heuristic locations cannot be correlated with only the remaining
+        # threads. Preserve the explicit maps and give unmatched threads the conservative fallback below.
+        if "AT_RANDOM" in self.auxv and len(missing_threads) == len(self._threads):
+            log.warning(
+                "This core dump does not contain TLS information. "
+                "threads will be matched to TLS regions via heuristics"
+            )
+            pointer_rand = self.auxv["AT_RANDOM"][4:8]
+            all_locations = []
+            # An all-zero marker is not selective and commonly matches the start of an unmapped predecessor range.
+            if any(pointer_rand):
+                for addr in self.__dummy_clemory.find(pointer_rand):
+                    loc = addr - 0x18
+                    try:
+                        self_pointer = self.__dummy_clemory.unpack_word(loc)
+                    except KeyError:
+                        continue
+                    if self_pointer == loc:
+                        all_locations.append(loc)
+            # the heuristic is that generally threads are allocated with descending tls addresses
+            for thread, loc in zip(missing_threads, reversed(all_locations)):
+                thread["segments"] = {thread["registers"]["gs"] >> 3: (loc, 0xFFFFF, 0x51)}
+        elif "AT_RANDOM" not in self.auxv:
+            log.warning("This core dump does not contain TLS or auxv information. TLS information will be wrong.")
+
+        unmatched_threads = [thread for thread in missing_threads if "segments" not in thread]
+        if unmatched_threads and "AT_RANDOM" in self.auxv:
+            log.warning(
+                "Could not locate TLS regions for %d thread(s). TLS information will be wrong.",
+                len(unmatched_threads),
+            )
+        for thread in unmatched_threads:
+            thread["segments"] = {thread["registers"]["gs"] >> 3: (0, 0xFFFFFFFF, 0x51)}
 
     def _replace_main_object_path(self):
         """
