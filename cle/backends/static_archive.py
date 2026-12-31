@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import logging
+from io import SEEK_END
 
 import arpy
 
 from .backend import Backend, register_backend
 
 log = logging.getLogger(__name__)
+
+_AR_HEADER_LEN = 60
+_AR_HEADER_MAGIC = b"`\n"
 
 
 class _ARArchive(arpy.Archive):
@@ -53,6 +57,36 @@ class _ARArchive(arpy.Archive):
         setattr(self, "gnu_name_cache", {})
         # pylint: enable=attribute-defined-outside-init
 
+    def _skip_sym64_symbol_table(self) -> None:
+        """Skip a valid leading 64-bit GNU symbol table, which arpy does not recognize."""
+        if not self.seekable:
+            return
+
+        offset = self.next_header_offset
+        self.file.seek(0, SEEK_END)
+        file_len = self.file.tell()
+
+        seek = getattr(self, "_seek", None)
+        if seek is None:
+            seek = getattr(self, "seek")
+        read = getattr(self, "_read", None)
+        if read is None:
+            read = getattr(self, "read")
+
+        seek(offset)
+        header = read(_AR_HEADER_LEN)
+        if len(header) != _AR_HEADER_LEN or header[58:60] != _AR_HEADER_MAGIC or header[:16].rstrip() != b"/SYM64/":
+            return
+
+        try:
+            size = int(header[48:58])
+        except ValueError:
+            return
+
+        end = offset + _AR_HEADER_LEN + size
+        if size >= 0 and end <= file_len:
+            self.next_header_offset = end + end % 2
+
 
 class StaticArchive(Backend):
     @classmethod
@@ -73,6 +107,7 @@ class StaticArchive(Backend):
             self.loader._main_object = self
 
         ar = _ARArchive(fileobj=self._binary_stream)
+        ar._skip_sym64_symbol_table()
         ar.read_all_headers()
         for name, stream in ar.archived_files.items():
             child = self.loader._load_object_isolated(stream)
