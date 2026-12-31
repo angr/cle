@@ -166,13 +166,9 @@ class TestPDBSymbolCache(unittest.TestCase):
                 assert _load(self.pdb_path) == parsed
                 assert self.pyxdia.loads == 1
 
-    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "needs a directory that is not writable")
     def test_a_directory_that_is_not_writable_gets_no_cache(self):
-        os.chmod(self.pdb_dir, 0o500)
-        try:
+        with mock.patch.object(tempfile, "mkstemp", side_effect=PermissionError):
             self._assert_never_cached()
-        finally:
-            os.chmod(self.pdb_dir, 0o700)
 
     def test_a_small_pdb_gets_no_cache(self):
         with mock.patch.object(pdb_symbol_cache, "PDB_SYMBOL_CACHE_MIN_PDB_SIZE", 1024):
