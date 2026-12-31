@@ -131,7 +131,10 @@ class PE(Backend):
 
         self.mapped_base = self.linked_base = self._pe.OPTIONAL_HEADER.ImageBase
 
-        self._entry = AT.from_rva(self._pe.OPTIONAL_HEADER.AddressOfEntryPoint, self).to_lva()
+        self._has_entry_point = self._pe.OPTIONAL_HEADER.AddressOfEntryPoint != 0
+        self._entry = (
+            AT.from_rva(self._pe.OPTIONAL_HEADER.AddressOfEntryPoint, self).to_lva() if self._has_entry_point else 0
+        )
 
         if hasattr(self._pe, "DIRECTORY_ENTRY_IMPORT"):
             self.deps = [entry.dll.decode().lower() for entry in self._pe.DIRECTORY_ENTRY_IMPORT]
@@ -235,6 +238,14 @@ class PE(Backend):
     #
     # Public methods
     #
+
+    @property
+    def entry(self):
+        if self._custom_entry_point is not None:
+            return AT.from_lva(self._custom_entry_point, self).to_mva()
+        if not self._has_entry_point:
+            return 0
+        return AT.from_lva(self._entry, self).to_mva()
 
     def close(self):
         super().close()
@@ -1330,9 +1341,8 @@ class PE(Backend):
         A section whose raw data is empty keeps its flags: nothing was loaded into it to run.
 
         An image whose ``AddressOfEntryPoint`` is zero enters nowhere, so it says nothing about
-        where its code is either. That is ordinarily a resource-only DLL, whose entry resolves to
-        the image base and lands in no section at all; the test is explicit because a section
-        table that declares a section at RVA 0 would otherwise make it land in one.
+        where its code is either. That is ordinarily a resource-only DLL with no entry point; the
+        test is explicit so that an image declaring a section at RVA 0 is still declined.
         """
         if self.os != "windows" or self.arch.bits != 32:
             return
