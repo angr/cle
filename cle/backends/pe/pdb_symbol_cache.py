@@ -1,9 +1,8 @@
 """
 A cache of the symbols of PDB files.
 
-PE stores the name, the relative address and the type of each symbol of a PDB file in a cache file next to the PDB file.
+We cache the name, the relative address, and the type of each symbol of a PDB file in a cache file next to the PDB file.
 A cache file is a JSON file that is compressed with zstd.
-A cache file is only used for a PDB file with the size and the modification time that the cache file records.
 """
 
 from __future__ import annotations
