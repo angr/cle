@@ -106,7 +106,8 @@ class Relocation:
         self.resolvedby = obj
         self.resolved = True
         if self.symbol is not None:
-            if obj is not None:
+            # rebased_addr is expensive to compute for every relocation, so only do it if the message is logged
+            if obj is not None and log.isEnabledFor(logging.DEBUG):
                 log.debug(
                     "%s from %s resolved by %s from %s at %#x",
                     self.symbol.name,
