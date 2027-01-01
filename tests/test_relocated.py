@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from unittest import mock
 
 import cle
 
@@ -91,6 +92,18 @@ def test_local_symbol_reloc():
     assert data_vaddr == reloc_abs_nc.resolvedby.rebased_addr
     assert reloc_abs is not None
     assert data_vaddr == reloc_abs.resolvedby.rebased_addr
+
+
+def test_relocation_symbols_are_looked_up_once():
+    # partial.o has hundreds of relocation sections that share one symbol table
+    filename = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../binaries/tests/ppc/partial.o")
+
+    with mock.patch.object(cle.ELF, "get_symbol", autospec=True, side_effect=cle.ELF.get_symbol) as get_symbol:
+        ld = cle.Loader(filename, auto_load_libs=False)
+
+    symids = [call.args[1] for call in get_symbol.call_args_list if isinstance(call.args[1], int)]
+    assert len(symids) == len(set(symids))
+    assert len(symids) < len(ld.main_object.relocs)
 
 
 if __name__ == "__main__":

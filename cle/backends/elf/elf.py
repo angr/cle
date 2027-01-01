@@ -1366,7 +1366,7 @@ class ELF(MetaELF):
             parts.append(part)
         return parts
 
-    def __register_relocs(self, section, dynsym=None, force_jmprel=False):
+    def __register_relocs(self, section, dynsym=None, force_jmprel=False, symtabs=None):
         got_min = got_max = 0
 
         if not force_jmprel:
@@ -1392,10 +1392,15 @@ class ELF(MetaELF):
                     # The target section is not loaded into memory, so just continue
                     return
 
-        symtab = self._reader.get_section(section.header["sh_link"]) if "sh_link" in section.header else dynsym
-        if isinstance(symtab, sections.NullSection):
-            # Oh my god Atmel please stop
-            symtab = self._reader.get_section_by_name(".symtab")
+        symtabs = {} if symtabs is None else symtabs
+        sh_link = section.header.get("sh_link", None)
+        if sh_link not in symtabs:
+            symtab = self._reader.get_section(sh_link) if sh_link is not None else dynsym
+            if isinstance(symtab, sections.NullSection):
+                # Oh my god Atmel please stop
+                symtab = self._reader.get_section_by_name(".symtab")
+            symtabs[sh_link] = symtab, {}
+        symtab, symbols = symtabs[sh_link]
         if symtab is None and section.header.get("sh_type") != "SHT_RELR":
             # A stripped object can still carry a relocation section whose linked symbol table was stripped away.
             # Without the table there is nothing that can be registered.
@@ -1448,7 +1453,10 @@ class ELF(MetaELF):
                         relocs.append(reloc)
                         self.relocs.append(reloc)
             else:
-                symbol = self.get_symbol(readelf_reloc.entry.r_info_sym, symtab)
+                symid = readelf_reloc.entry.r_info_sym
+                if symid not in symbols:
+                    symbols[symid] = self.get_symbol(symid, symtab)
+                symbol = symbols[symid]
                 if symbol is None:
                     continue
                 reloc = self._make_reloc(readelf_reloc, symbol, dest_sec)
@@ -1541,6 +1549,7 @@ class ELF(MetaELF):
     def __register_sections(self):
         new_addr = 0
         sec_list = []
+        symtabs = {}
 
         for sec_readelf in self._reader.iter_sections():
             remap_offset = 0
@@ -1576,7 +1585,7 @@ class ELF(MetaELF):
                 or "DT_JMPREL" in self._dynamic
                 or "DT_RELR" in self._dynamic
             ):
-                self.__register_relocs(sec_readelf, dynsym=None)
+                self.__register_relocs(sec_readelf, dynsym=None, symtabs=symtabs)
 
             if section.occupies_memory:  # alloc flag - stick in memory maybe!
                 if (
