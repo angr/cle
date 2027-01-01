@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import bisect
+import io
 import itertools
 import os
 import struct
@@ -179,12 +180,14 @@ class ClemoryBase:
         The stream-like function that sets the "file's" current position. Use with :func:`read()`.
 
         :param value:        The position to seek to.
-        :param whence:       What ``value`` is relative to, like in :meth:`io.IOBase.seek`. Seeking from the end needs
-                             ``max_addr``, so it only works on :class:`Clemory`.
+        :param whence:       What ``value`` is relative to, like in :meth:`io.IOBase.seek`. Only :class:`Clemory` can
+                             seek from the end.
         """
         if whence == os.SEEK_CUR:
             value += self._pointer
         elif whence == os.SEEK_END:
+            if not isinstance(self, Clemory):
+                raise io.UnsupportedOperation(f"{type(self).__name__} can't seek from the end")
             value += self.max_addr
         self._pointer = value
         return self._pointer
