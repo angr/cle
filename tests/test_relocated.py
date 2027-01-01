@@ -61,6 +61,18 @@ def test_first_fit():
     # <ELF Object libc.so.6, maps [0x1234000:0x15f82bf]>]
 
 
+def test_addends_stored_in_memory():
+    # REL relocations keep their addend in the memory they patch
+    tests_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../binaries/tests")
+    for name in ("armel/btrfs.ko", "mipsel/libc.so.6"):
+        ld = cle.Loader(os.path.join(tests_path, name), auto_load_libs=False, perform_relocations=False)
+        obj = ld.main_object
+        relocs = [reloc for reloc in obj.relocs if not reloc.is_rela]
+        assert relocs
+        for reloc in relocs:
+            assert reloc.addend == obj.memory.unpack_word(reloc.relative_addr)
+
+
 def test_local_symbol_reloc():
     filename = os.path.join(
         os.path.dirname(os.path.realpath(__file__)),

@@ -5,6 +5,7 @@ import copy
 import logging
 import os
 import pathlib
+import struct
 import xml.etree.ElementTree
 from collections import OrderedDict, defaultdict
 from typing import cast
@@ -172,6 +173,8 @@ class ELF(MetaELF):
         self.__parsed_reloc_tables = set()
         # R_MIPS_HI16 relocations waiting for their R_MIPS_LO16, by symbol
         self._unpaired_mips_hi16 = {}
+        # the memory block that the last addend was read from, while registering a relocation table
+        self._addend_block = None
 
         # DWARF data
         self.has_dwarf_info = bool(self._reader.has_dwarf_info())
@@ -602,6 +605,21 @@ class ELF(MetaELF):
             return
 
         self.memory.add_backer(AT.from_lva(mapstart, self).to_rva(), data, overwrite=True)
+
+    def read_addend(self, addr):
+        """
+        Read the addend that a REL relocation keeps at the address it patches.
+        """
+        if self._addend_block is None:
+            return self.memory.unpack_word(addr)
+        start, block, fmt = self._addend_block
+        if not start <= addr <= start + len(block) - self.arch.bytes:
+            # Relocations next to each other usually patch the same block, so remember it for the next one
+            start, block = next(self.memory.backers(addr), (0, b""))
+            if not isinstance(block, (bytes, bytearray)) or not start <= addr <= start + len(block) - self.arch.bytes:
+                return self.memory.unpack_word(addr)
+            self._addend_block = start, block, fmt
+        return struct.unpack_from(fmt, block, addr - start)[0]
 
     def _make_reloc(self, readelf_reloc, symbol, dest_section: Section | None = None, is_relr: bool = False):
         addend = readelf_reloc.entry.r_addend if readelf_reloc.is_RELA() else None
@@ -1406,6 +1424,7 @@ class ELF(MetaELF):
                 section.name,
             )
             return
+        self._addend_block = (0, b"", self.arch.struct_fmt())
         relocs = []
         for readelf_reloc in section.iter_relocations():
             # Handle packed RELR relocations specially
@@ -1457,6 +1476,7 @@ class ELF(MetaELF):
                     self.relocs.append(reloc)
 
         self._unpaired_mips_hi16.clear()  # prevents pairing across tables
+        self._addend_block = None
 
         for reloc in relocs:
             if reloc.symbol.name != "" and (force_jmprel or got_min <= reloc.linked_addr < got_max):
