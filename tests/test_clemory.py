@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import io
+import os
 import sys
 import timeit
 import unittest
 
+import archinfo
 import cffi
+import pytest
 
 import cle
 
@@ -72,6 +76,22 @@ def test_clemory():
     clemory.seek(0)
     assert clemory.read(25) == b""
     assert clemory.load(10, 25) == b"A" * 20
+
+
+def test_clemory_seek():
+    clemory = cle.Clemory(archinfo.ArchAMD64(), root=True)
+    clemory.add_backer(0, b"0123456789")
+
+    assert clemory.seek(2) == 2
+    assert clemory.read(3) == b"234"
+    assert clemory.seek(1, os.SEEK_CUR) == 6
+    assert clemory.read(2) == b"67"
+    assert clemory.seek(-3, os.SEEK_END) == 7
+    assert clemory.read(3) == b"789"
+
+    # Views don't know where they end
+    with pytest.raises(io.UnsupportedOperation):
+        cle.ClemoryView(clemory, 0, 5).seek(0, os.SEEK_END)
 
 
 def performance_clemory_contains():
