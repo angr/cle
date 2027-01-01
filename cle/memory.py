@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import os
 import struct
 from collections.abc import Iterator
 from mmap import mmap
@@ -173,13 +174,20 @@ class ClemoryBase:
             self._pointer += len(out)
             return out
 
-    def seek(self, value: int):
+    def seek(self, value: int, whence: int = os.SEEK_SET) -> int:
         """
         The stream-like function that sets the "file's" current position. Use with :func:`read()`.
 
         :param value:        The position to seek to.
+        :param whence:       What ``value`` is relative to, like in :meth:`io.IOBase.seek`. Seeking from the end needs
+                             ``max_addr``, so it only works on :class:`Clemory`.
         """
+        if whence == os.SEEK_CUR:
+            value += self._pointer
+        elif whence == os.SEEK_END:
+            value += self.max_addr
         self._pointer = value
+        return self._pointer
 
     def tell(self) -> int:
         return self._pointer
