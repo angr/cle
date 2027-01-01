@@ -250,8 +250,15 @@ class Clemory(ClemoryBase):
             raise ValueError("Cannot add a root clemory as a backer!")
         if isinstance(data, bytes):
             data = bytearray(data)
+        is_append = bool(self._backers) and start > self._backers[-1][0]
         bisect.insort(self._backers, (start, data), key=lambda x: x[0])
-        self._update_min_max()
+        if is_append and not self._root and not isinstance(data, Clemory):
+            # Adding at the end is the common case, so don't go over all the backers again.
+            # The root memory is always rescanned, because the clemories inside it may have grown.
+            self.consecutive = self.consecutive and start == self.max_addr
+            self.max_addr = max(self.max_addr, start + len(data))
+        else:
+            self._update_min_max()
 
     def split_backer(self, addr: int):
         """
