@@ -39,6 +39,18 @@ def test_cclemory():  # pylint: disable=no-member
     assert out == 0
 
 
+def test_clemory_backers():
+    clemory = cle.Clemory(None, root=True)  # type: ignore[arg-type]
+    clemory.add_backer(0, b"A" * 10)
+    clemory.add_backer(10, b"B" * 10)
+    clemory.add_backer(30, b"C" * 10)
+
+    assert [start for start, _ in clemory.backers()] == [0, 10, 30]
+    assert [start for start, _ in clemory.backers(15)] == [10, 30]
+    assert [start for start, _ in clemory.backers(20)] == [30]
+    assert [start for start, _ in clemory.backers(40)] == []
+
+
 def test_clemory():
     # directly write bytes to backers
     clemory = cle.Clemory(None, root=True)

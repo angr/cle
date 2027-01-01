@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import bisect
-import itertools
 import struct
 from collections.abc import Iterator
 from mmap import mmap
@@ -385,7 +384,8 @@ class Clemory(ClemoryBase):
 
         start_index = bisect.bisect(self._backers, addr, key=calculate_end)
 
-        for start, backer in itertools.islice(self._backers, start_index, None):
+        for i in range(start_index, len(self._backers)):
+            start, backer = self._backers[i]
             if isinstance(backer, Clemory):
                 for s, b in backer.backers(addr - start):
                     yield s + start, b
