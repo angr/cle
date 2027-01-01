@@ -118,6 +118,28 @@ def test_clemory_contains():
     assert clemory.consecutive is True
 
 
+def test_clemory_append():
+    # Only non-root memories skip the full rescan when adding at the end
+    clemory = cle.Clemory(None)  # type: ignore[arg-type]
+
+    def state():
+        return clemory.min_addr, clemory.max_addr, clemory.consecutive
+
+    clemory.add_backer(0x10, b"A" * 0x10)
+    clemory.add_backer(0x20, b"B" * 0x10)
+    assert state() == (0x10, 0x30, True)
+
+    # Leave a gap
+    clemory.add_backer(0x40, b"C" * 0x10)
+    assert state() == (0x10, 0x50, False)
+    clemory.add_backer(0x50, b"D" * 0x10)
+    assert state() == (0x10, 0x60, False)
+
+    # Fill the gap
+    clemory.add_backer(0x30, b"E" * 0x10)
+    assert state() == (0x10, 0x60, True)
+
+
 def main():
     g = globals()
     for func_name, func in g.items():
