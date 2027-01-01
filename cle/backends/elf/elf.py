@@ -108,7 +108,7 @@ class ELF(MetaELF):
         patch_undo = []
         try:
             self._reader = elffile.ELFFile(self._binary_stream)
-            list(self._reader.iter_sections())
+            reader_sections = list(self._reader.iter_sections())
         except Exception as e:  # pylint: disable=broad-except
             self._binary_stream.seek(4)
             ty = self._binary_stream.read(1)
@@ -126,6 +126,7 @@ class ELF(MetaELF):
 
             self._binary_stream = PatchedStream(self._binary_stream, patch_data)
             log.error("PyReadELF couldn't load this file. Trying again without section headers...")
+            reader_sections = []
 
             try:
                 self._reader = elffile.ELFFile(self._binary_stream)
@@ -210,7 +211,7 @@ class ELF(MetaELF):
         if not discard_program_headers:
             self.__register_segments()
         if not discard_section_headers:
-            self.__register_sections()
+            self.__register_sections(reader_sections)
 
         if not self.symbols:
             self._desperate_for_symbols = True
@@ -1538,11 +1539,11 @@ class ELF(MetaELF):
         # segment.
         segment_relro.flags = overlapping_segments[0].flags & ~2
 
-    def __register_sections(self):
+    def __register_sections(self, reader_sections):
         new_addr = 0
         sec_list = []
 
-        for sec_readelf in self._reader.iter_sections():
+        for sec_readelf in reader_sections:
             remap_offset = 0
             loaded = True
             if self.is_relocatable and sec_readelf.header["sh_flags"] & 2:  # alloc flag
