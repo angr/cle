@@ -5,6 +5,7 @@ import copy
 import logging
 import os
 import pathlib
+import struct
 import xml.etree.ElementTree
 from collections import OrderedDict, defaultdict
 from typing import cast
@@ -172,6 +173,9 @@ class ELF(MetaELF):
         self.__parsed_reloc_tables = set()
         # R_MIPS_HI16 relocations waiting for their R_MIPS_LO16, by symbol
         self._unpaired_mips_hi16 = {}
+        # the memory block that the last addend was read from
+        self._addend_block = (0, b"")
+        self._addend_fmt = self.arch.struct_fmt()
 
         # DWARF data
         self.has_dwarf_info = bool(self._reader.has_dwarf_info())
@@ -602,6 +606,20 @@ class ELF(MetaELF):
             return
 
         self.memory.add_backer(AT.from_lva(mapstart, self).to_rva(), data, overwrite=True)
+
+    def read_addend(self, addr):
+        """
+        Read the addend that a REL relocation keeps at the address it patches.
+        """
+        start, block = self._addend_block
+        if not start <= addr < start + len(block):
+            # Relocations next to each other usually patch the same block, so remember it for the next one
+            start, block = self._addend_block = next(self.memory.backers(addr), (0, b""))
+
+        if not start <= addr <= start + len(block) - self.arch.bytes:
+            raise KeyError(addr)
+
+        return struct.unpack_from(self._addend_fmt, block, addr - start)[0]  # type: ignore
 
     def _make_reloc(self, readelf_reloc, symbol, dest_section: Section | None = None, is_relr: bool = False):
         addend = readelf_reloc.entry.r_addend if readelf_reloc.is_RELA() else None
@@ -1406,6 +1424,7 @@ class ELF(MetaELF):
                 section.name,
             )
             return
+        self._addend_block = (0, b"")  # the memory may have changed since the last table
         relocs = []
         for readelf_reloc in section.iter_relocations():
             # Handle packed RELR relocations specially

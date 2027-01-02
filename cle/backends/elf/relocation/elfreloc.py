@@ -18,7 +18,7 @@ class ELFReloc(Relocation):
             self._addend = addend
         else:
             self.is_rela = False
-            self._addend = self.owner.memory.unpack_word(self.relative_addr)
+            self._addend = owner.read_addend(relative_addr)
 
     @property
     def addend(self):
