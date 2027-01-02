@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 import cle
+from cle.backends.elf.relocation.elfreloc import ELFReloc
 
 
 def test_relocated():
@@ -67,7 +68,7 @@ def test_addends_stored_in_memory():
     for name in ("armel/btrfs.ko", "mipsel/libc.so.6"):
         ld = cle.Loader(os.path.join(tests_path, name), auto_load_libs=False, perform_relocations=False)
         obj = ld.main_object
-        relocs = [reloc for reloc in obj.relocs if not reloc.is_rela]
+        relocs = [reloc for reloc in obj.relocs if isinstance(reloc, ELFReloc) and not reloc.is_rela]
         assert relocs
         for reloc in relocs:
             assert reloc.addend == obj.memory.unpack_word(reloc.relative_addr)
